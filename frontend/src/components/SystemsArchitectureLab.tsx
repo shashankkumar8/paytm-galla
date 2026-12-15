@@ -7,7 +7,7 @@ import {
   runDbNPlusOneBench,
   runRaceDrill,
   runSagaDemo,
-  sendMetaWaTemplate,
+  previewMetaWaTemplate,
   simulateSignedWebhooks,
   triggerLeaderCron,
 } from "../lib/api";
@@ -37,7 +37,10 @@ export const SystemsArchitectureLab: React.FC<Props> = ({ merchantId }) => {
 
   useEffect(() => {
     refresh();
-    const wsUrl = API_BASE.replace(/^http/, "ws") + "/ws/galla/telemetry";
+    const wsOrigin = API_BASE
+      ? API_BASE.replace(/^http/, "ws")
+      : `${window.location.protocol === "https:" ? "wss" : "ws"}://${window.location.host}`;
+    const wsUrl = `${wsOrigin}/ws/galla/telemetry`;
     const ws = new WebSocket(wsUrl);
     ws.onmessage = (ev) => {
       try {
@@ -64,7 +67,7 @@ export const SystemsArchitectureLab: React.FC<Props> = ({ merchantId }) => {
             <p className="text-[11px] font-bold uppercase tracking-wider text-[#7DD3FC]">
               Distributed Systems Engineering Console (Nginx LB · Docker · K8s HPA · Postgres Primary/Replica · Redis Locks)
             </p>
-            <h2 className="text-lg font-extrabold">Live Fault-Tolerance, Concurrency, Saga &amp; Webhook Proofs</h2>
+            <h2 className="text-lg font-extrabold">Interactive Fault-Tolerance, Concurrency, Saga &amp; Webhook Labs</h2>
           </div>
           <span className="font-mono text-xs px-3 py-1 rounded-full bg-emerald-500/20 border border-emerald-300/40 text-emerald-200 font-bold">
             WebSocket Live {wsTick ? `Tick #${String(wsTick.tick)}` : "Connecting..."}
@@ -72,7 +75,7 @@ export const SystemsArchitectureLab: React.FC<Props> = ({ merchantId }) => {
         </div>
         <div className="grid grid-cols-2 md:grid-cols-5 gap-2.5 text-xs">
           <div className="rounded-xl bg-white/10 p-3">
-            <p className="text-[10px] uppercase text-sky-200">Leader Election Lease</p>
+            <p className="text-[10px] uppercase text-sky-200">Demo Leader Election</p>
             <p className="font-mono font-extrabold mt-0.5">{leader?.is_leader ? `LEADER (${String(leader.node_id)})` : "FOLLOWER"}</p>
           </div>
           <div className="rounded-xl bg-white/10 p-3">
@@ -98,7 +101,7 @@ export const SystemsArchitectureLab: React.FC<Props> = ({ merchantId }) => {
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         <div className="lg:col-span-6 rounded-2xl bg-white border border-slate-200 p-5 space-y-3">
           <p className="text-xs font-extrabold uppercase text-[#0284C7]">Distributed Transaction + Compensating Saga + Fencing Lock</p>
-          <h3 className="text-base font-extrabold text-[#002970]">4-Step Disbursal Saga (Inject Bank Timeout -&gt; Reverse Rollback)</h3>
+          <h3 className="text-base font-extrabold text-[#002970]">4-Step Sandbox Saga (Inject Simulated Partner Timeout)</h3>
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
@@ -168,9 +171,9 @@ export const SystemsArchitectureLab: React.FC<Props> = ({ merchantId }) => {
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         <div className="lg:col-span-6 rounded-2xl bg-white border border-slate-200 p-5 space-y-3">
           <p className="text-xs font-extrabold uppercase text-[#0284C7]">Query Optimization · B-Tree Indexing · Connection Pool · Read Replica</p>
-          <h3 className="text-base font-extrabold text-[#002970]">Live N+1 Query vs. Indexed Batch JOIN + EXPLAIN QUERY PLAN</h3>
+          <h3 className="text-base font-extrabold text-[#002970]">SQLite Query Lab: N+1 vs. Indexed Batch JOIN + EXPLAIN</h3>
           <button type="button" onClick={async () => { setDbRes(await runDbNPlusOneBench()); await refresh(); }} className="px-4 py-2 rounded-xl bg-[#002970] text-white text-xs font-bold">
-            Run Live N+1 vs. Indexed Batch Benchmark
+            Run Local N+1 vs. Indexed Batch Benchmark
           </button>
           {dbRes && (
             <div className="space-y-2 text-xs font-mono">
@@ -193,7 +196,7 @@ export const SystemsArchitectureLab: React.FC<Props> = ({ merchantId }) => {
 
         <div className="lg:col-span-6 rounded-2xl bg-white border border-slate-200 p-5 space-y-3">
           <p className="text-xs font-extrabold uppercase text-[#0284C7]">Circuit Breaker · Retries · Exponential Backoff · Dead Letter Queue (DLQ)</p>
-          <h3 className="text-base font-extrabold text-[#002970]">Trip Circuit Breaker &amp; Route Exhausted Delivery to DLQ</h3>
+          <h3 className="text-base font-extrabold text-[#002970]">Trip Simulated RE Circuit &amp; Route Exhausted Event to DLQ</h3>
           <div className="flex flex-wrap gap-2">
             <button type="button" onClick={async () => { setCbRes(await runCircuitAndDlqDrill()); await refresh(); }} className="px-3.5 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold">
               Trip Partner RE Circuit &amp; Push to DLQ
@@ -219,15 +222,15 @@ export const SystemsArchitectureLab: React.FC<Props> = ({ merchantId }) => {
         </div>
       </div>
 
-      {/* Row 3: Meta Graph API v26.0 WhatsApp Templates + QStash HMAC + Leader Cron */}
+      {/* Row 3: Meta Graph API v26.0 Template Adapter + QStash Signed JWT + Leader Cron */}
       <div className="rounded-2xl bg-white border border-slate-200 p-5 space-y-3">
-        <p className="text-xs font-extrabold uppercase text-[#0284C7]">Meta WhatsApp Cloud API v26.0 · Upstash QStash HMAC-SHA256 · Leader-Elected Cron Jobs</p>
+        <p className="text-xs font-extrabold uppercase text-[#0284C7]">Meta WhatsApp Cloud API v26.0 · Upstash QStash Signed JWT · Leader-Elected Cron Jobs</p>
         <div className="flex flex-wrap gap-2.5">
-          <button type="button" onClick={async () => setWaRes(await sendMetaWaTemplate())} className="px-3.5 py-2 rounded-xl bg-[#002970] text-white text-xs font-bold">
-            Dispatch Meta Graph v26.0 WhatsApp Utility Template
+          <button type="button" onClick={async () => setWaRes(await previewMetaWaTemplate())} className="px-3.5 py-2 rounded-xl bg-[#002970] text-white text-xs font-bold">
+            Preview WhatsApp Utility Template (No Send)
           </button>
           <button type="button" onClick={async () => setWhRes(await simulateSignedWebhooks())} className="px-3.5 py-2 rounded-xl bg-[#00BAF2] text-white text-xs font-bold">
-            Verify Meta &amp; QStash HMAC-SHA256 (Valid vs. Tampered)
+            Verify Meta HMAC &amp; QStash JWT (Valid vs. Tampered)
           </button>
           <button
             type="button"
@@ -244,7 +247,7 @@ export const SystemsArchitectureLab: React.FC<Props> = ({ merchantId }) => {
         {cronMsg && <p className="font-mono text-xs font-bold text-[#065F46] bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">{cronMsg}</p>}
         {whRes && (
           <div className="rounded-xl bg-[#EEF7FD] border border-[#BAE6FD] p-3 font-mono text-xs text-[#002970]">
-            Meta X-Hub-Signature-256: valid={String(whRes.meta_hmac_valid_body)}, tampered={String(whRes.meta_hmac_tampered_body)} | QStash Upstash-Signature: valid={String(whRes.qstash_hmac_valid_body)}, tampered={String(whRes.qstash_hmac_tampered_body)}
+            Meta X-Hub-Signature-256: valid={String(whRes.meta_hmac_valid_body)}, tampered={String(whRes.meta_hmac_tampered_body)} | QStash Upstash-Signature JWT: valid={String(whRes.qstash_jwt_valid_body)}, tampered={String(whRes.qstash_jwt_tampered_body)}
           </div>
         )}
         {waRes && (

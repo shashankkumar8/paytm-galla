@@ -1,6 +1,6 @@
 {
-  "train_seconds": 16.15,
-  "bundle_size_kb": 436.5,
+  "train_seconds": 3.9,
+  "bundle_size_kb": 435.2,
   "forecaster_metrics": {
     "total_panel_rows": 91200,
     "train_rows": 61200,
@@ -31,7 +31,8 @@
     "approval_rate_pct": 53.33,
     "unfiltered_expected_loss_pct": 12.0,
     "portfolio_expected_loss_pct": 2.23,
-    "rbi_dlg_cap_pct": 5.0,
-    "dlg_compliant": true
+    "synthetic_loss_guardrail_pct": 5.0,
+    "loss_guardrail_passed": true,
+    "regulatory_dlg_compliance_assessed": false
   }
 }

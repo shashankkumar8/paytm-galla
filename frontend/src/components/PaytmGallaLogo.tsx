@@ -1,15 +1,11 @@
 import React from "react";
 
 export const PaytmGallaLogo: React.FC = () => (
-  <span className="inline-flex items-center gap-2 select-none" aria-label="Paytm for Business Galla">
-    <span className="text-[22px] font-extrabold tracking-tight leading-none">
-      <span className="text-[#002970]">Pay</span>
-      <span className="text-[#00BAF2]">tm</span>
-    </span>
-    <span className="h-5 w-px bg-slate-300" />
+  <span className="inline-flex items-center gap-2 select-none" aria-label="Galla merchant treasury prototype">
+    <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-[#062B69] text-sm font-black text-white shadow-sm">g.</span>
     <span className="inline-flex flex-col leading-none">
-      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">for Business</span>
-      <span className="text-[15px] font-extrabold tracking-tight text-[#002970]">galla</span>
+      <span className="text-[18px] font-extrabold tracking-tight text-[#062B69]">galla</span>
+      <span className="mt-0.5 text-[9px] font-bold uppercase tracking-[0.16em] text-slate-500">merchant treasury</span>
     </span>
   </span>
 );

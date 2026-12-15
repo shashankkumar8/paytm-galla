@@ -1,7 +1,7 @@
 {
-  "name": "paytm-galla-v3-frontend",
+  "name": "galla-merchant-treasury-ui",
   "private": true,
-  "version": "3.0.0",
+  "version": "6.1.0",
   "type": "module",
   "scripts": {
     "dev": "vite --port 5173",

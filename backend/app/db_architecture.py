@@ -1,5 +1,5 @@
 """
-Database Systems Engineering Layer (PostgreSQL Production Parity + Local Runnable Proof):
+Database operations engineering labs (PostgreSQL schema reference + SQLite local proof):
   1. Bounded Connection Pool (prevents connection exhaustion under burst load)
   2. Primary/Read-Replica Split with async replication lag metrics (Eventual Consistency)
   3. Consistent-Hash Merchant Shard Router (4 Shards) + Monthly Range Partitioning Map
@@ -8,6 +8,7 @@ Database Systems Engineering Layer (PostgreSQL Production Parity + Local Runnabl
 from __future__ import annotations
 
 import hashlib
+from bisect import bisect_right
 import queue
 import sqlite3
 import threading
@@ -57,28 +58,42 @@ class SQLiteConnectionPool:
 
 
 class ConsistentHashShardRouter:
-    """Deterministic merchant sharding across 4 shards + monthly date range partitioning."""
+    """SHA-256 virtual-node ring; adding a shard remaps only a subset of merchants."""
 
-    def __init__(self, num_shards: int = 4) -> None:
+    def __init__(self, num_shards: int = 4, virtual_nodes_per_shard: int = 128) -> None:
+        if num_shards < 1 or virtual_nodes_per_shard < 1:
+            raise ValueError("num_shards and virtual_nodes_per_shard must be positive")
         self.num_shards = num_shards
+        self.virtual_nodes_per_shard = virtual_nodes_per_shard
+        ring: list[tuple[int, int]] = []
+        for shard in range(num_shards):
+            for vnode in range(virtual_nodes_per_shard):
+                token = hashlib.sha256(f"pg_shard_{shard:02d}:vn:{vnode}".encode()).digest()
+                ring.append((int.from_bytes(token[:8], "big"), shard))
+        self._ring = sorted(ring, key=lambda item: item[0])
+        self._tokens = [item[0] for item in self._ring]
 
     def route_merchant(self, merchant_id: str, txn_date: str = "2026-12-15") -> dict[str, Any]:
-        digest = int(hashlib.sha256(merchant_id.encode("utf-8")).hexdigest()[:8], 16)
-        shard_id = digest % self.num_shards
+        digest_bytes = hashlib.sha256(merchant_id.encode("utf-8")).digest()
+        digest = int.from_bytes(digest_bytes[:8], "big")
+        index = bisect_right(self._tokens, digest) % len(self._ring)
+        shard_id = self._ring[index][1]
         ym = txn_date[:7].replace("-", "_") if len(txn_date) >= 7 else "2026_12"
         return {
             "merchant_id": merchant_id,
             "shard_id": f"pg_shard_{shard_id:02d}",
             "read_replica": f"pg_shard_{shard_id:02d}_ro_replica",
             "range_partition": f"merchant_settlements_p_{ym}",
-            "routing_hash": f"0x{digest:08x}",
+            "routing_hash": f"0x{digest:016x}",
+            "virtual_nodes_per_shard": self.virtual_nodes_per_shard,
+            "routing_algorithm": "SHA256_CONSISTENT_HASH_RING",
         }
 
 
 class IndexedQueryAndReplicaLab:
     """
-    Live Primary/Replica SQL store with 50 merchants x 30 settlements = 1,500 rows.
-    Proves live:
+    Local SQLite primary/replica demonstration with 50 merchants x 30 settlements = 1,500 rows.
+    Demonstrates locally:
       - Composite B-Tree Indexing via `EXPLAIN QUERY PLAN` (`SEARCH ... USING INDEX`)
       - N+1 Anti-Pattern (51 SQL queries) vs. Optimized Indexed Batch Join (2 SQL queries)
       - Primary-Write -> Read-Replica eventual consistency replication lag

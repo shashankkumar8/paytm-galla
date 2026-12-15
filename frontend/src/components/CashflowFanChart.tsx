@@ -49,10 +49,10 @@ export const CashflowFanChart: React.FC<Props> = ({ days, cliffDate, stackedCoun
       <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
         <div>
           <p className="text-xs font-bold uppercase tracking-wider text-[#002970]">
-            14-Day Temporal Conformal Cash-Flow Trajectory ({stackedCount} Scheduled Invoice{stackedCount > 1 ? "s" : ""})
+            14-day cashflow trajectory ({stackedCount} scheduled invoice{stackedCount > 1 ? "s" : ""})
           </p>
           <p className="text-[11px] text-slate-500">
-            Quantile GBDT + Signed TCP Residual Calibration (80.35% out-of-time coverage across 108,000 merchant-days)
+            Illustrative forecast ranges using P10 conservative inflow and P50 median inflow from the demo model.
           </p>
         </div>
         <div className="flex items-center gap-3 text-[11px] font-semibold">

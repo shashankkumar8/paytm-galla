@@ -1,5 +1,5 @@
 """
-Production Resilience & Event-Driven Messaging Primitives for Paytm Galla:
+Resilience and event-driven messaging primitives for the Galla prototype:
   1. Thread-safe TTL + LRU Cache with hit/miss instrumentation & explicit invalidation
   2. 3-State Circuit Breaker (CLOSED -> OPEN -> HALF_OPEN)
   3. Bounded Timeout + Retry + Exponential Backoff with Deterministic Jitter
@@ -228,7 +228,7 @@ class EventBus:
 
 class DurableMessageQueueWithDLQ:
     """
-    Production Message Queue with Retry Policy, Exponential Backoff, and Dead Letter Queue (DLQ).
+    In-process message queue lab with retry policy, exponential backoff and a dead-letter state.
     Exhausted messages move atomically to DLQ and can be inspected or republished on demand.
     """
 

@@ -1,0 +1,30 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: galla-monthly-dlg-disclosure-demo-trigger
+spec:
+  schedule: "0 9 5 * *"
+  timeZone: "Asia/Kolkata"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 900
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        spec:
+          restartPolicy: OnFailure
+          containers:
+            - name: trigger
+              image: curlimages/curl:8.10.1
+              command: ["/bin/sh", "-c"]
+              args:
+                - >-
+                  curl --fail --silent --show-error -X POST
+                  -H "X-Cron-Token: ${GALLA_CRON_TOKEN}"
+                  "http://paytm-galla-api/api/v1/sys/cron/trigger/CRON_MONTHLY_RBI_PARA23_DLG"
+              env:
+                - name: GALLA_CRON_TOKEN
+                  valueFrom:
+                    secretKeyRef:
+                      name: galla-runtime-secrets
+                      key: GALLA_CRON_TOKEN

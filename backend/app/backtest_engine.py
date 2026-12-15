@@ -1,8 +1,8 @@
 """
-Walk-Forward Portfolio Macro Stress-Test & Isolated 500-Request Latency Benchmark.
-Proves to Google & Paytm Staff Engineers:
-  1. Under -30% demand shocks, Paytm Galla auto-tightens PD cutoffs to keep EL strictly < 5.0% RBI DLG cap.
-  2. In-process scoring runs at sub-15ms p95 with zero audit/ledger state pollution.
+Synthetic portfolio macro stress scenarios and an isolated 500-request inference benchmark.
+The stress test measures an application-defined loss guardrail; it does not assess RBI DLG
+compliance or predict a real lender portfolio. The latency benchmark measures in-process
+model scoring only, not end-to-end API or production throughput.
 """
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ def run_macro_stress_test(
     demand_shock_pct: float = 0.0,
     supplier_inflation_pct: float = 0.0,
     p2m_migration_boost_pct: float = 0.0,
-    dlg_cap_pct: float = 5.0,
+    loss_guardrail_pct: float = 5.0,
 ) -> dict[str, Any]:
     df = meta_df.copy()
     shock_factor = max(0.5, 1.0 + demand_shock_pct / 100.0)
@@ -41,7 +41,7 @@ def run_macro_stress_test(
     naive_mask = stressed_pds <= 0.30
     naive_el_pct = float(np.mean(stressed_pds[naive_mask]) * lgd * 100.0) if np.any(naive_mask) else 0.0
 
-    target_el_ceiling = dlg_cap_pct - 0.5
+    target_el_ceiling = loss_guardrail_pct - 0.5
     chosen_cutoff = 0.14
     for cand in [0.22, 0.18, 0.14, 0.11, 0.085, 0.065, 0.05]:
         mask = stressed_pds <= cand
@@ -66,8 +66,9 @@ def run_macro_stress_test(
         "optimized_pd_cutoff": chosen_cutoff,
         "optimized_approval_rate_pct": round(float(np.mean(opt_mask)) * 100.0, 2),
         "optimized_expected_loss_pct": round(opt_el_pct, 2),
-        "rbi_dlg_cap_pct": dlg_cap_pct,
-        "dlg_cap_respected": opt_el_pct < dlg_cap_pct,
+        "synthetic_loss_guardrail_pct": loss_guardrail_pct,
+        "loss_guardrail_passed": opt_el_pct < loss_guardrail_pct,
+        "regulatory_dlg_compliance_assessed": False,
         "estimated_active_book_cr": total_disbursed_cr,
     }
 
@@ -116,17 +117,17 @@ def build_soundbox_morning_brief(
     cliff_date: str | None = None,
     early_discount_inr: float = 0.0,
 ) -> dict[str, str]:
-    """Deterministic 10-second Hinglish Paytm Soundbox morning brief (visual/opt-in, zero auto-TTS)."""
+    """Deterministic sample merchant cash-flow morning brief (visual/opt-in, zero auto-TTS)."""
     clean_shop = shop_name.split("(")[0].strip()
     if cliff_detected and working_capital_gap_inr > 0:
         hi = (
             f"Namaste {clean_shop}! {cliff_date or 'Aane wale hafte'} ko supplier bill par "
             f"Rs.{working_capital_gap_inr:,.0f} ki kami dikh rahi hai. "
-            f"Cash discount (Rs.{early_discount_inr:,.0f}) bachane ke liye Paytm Galla pre-approved line tayyar hai."
+            f"Cash discount (Rs.{early_discount_inr:,.0f}) ke liye sample funding scenario tayyar hai; koi lender approval nahi hua."
         )
         en = (
             f"Cash cliff of Rs.{working_capital_gap_inr:,.0f} detected on {cliff_date or 'upcoming due date'}. "
-            f"Direct-to-supplier Flex-EDI credit ready to capture Rs.{early_discount_inr:,.0f} early-pay discount."
+            f"Illustrative supplier-payment funding scenario: potential early-pay discount Rs.{early_discount_inr:,.0f}; not a lender approval."
         )
     else:
         hi = (
@@ -144,8 +145,8 @@ def run_5_adversarial_drills(
     fixtures_dir: Any,
 ) -> dict[str, Any]:
     """
-    1-Click Live Adversarial Verification Harness for Google & Paytm Principal Engineers.
-    Executes 5 real fault-injection & fraud drills live against the running models.
+    Local adversarial verification harness over synthetic fixtures and in-process models.
+    These drills are engineering demonstrations, not a production penetration test.
     """
     from pathlib import Path
     from .cashflow_forecaster import parse_uploaded_merchant_csv
@@ -192,7 +193,7 @@ def run_5_adversarial_drills(
         "drill_id": "D3_COLD_START_18DAY_CAP",
         "attack": "18-day thin-file shop requesting instant working capital",
         "passed": cs_score["cold_start_cap_applied"] is True and cs_cliff["cold_start_conservatism_applied"] is True,
-        "observed": f"Applied 50% limit cap (Rs.{cs_score['pre_approved_limit_inr']:,.0f}) + 10% P10 haircut",
+        "observed": f"Applied 50% limit cap (Rs.{cs_score['modelled_limit_estimate_inr']:,.0f}) + 10% P10 haircut",
         "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
     })
 
@@ -207,14 +208,14 @@ def run_5_adversarial_drills(
         "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
     })
 
-    # Drill 5: -30% Severe Macro Downturn + +15% Inflation vs RBI 5% DLG Cap
+    # Drill 5: -30% Synthetic Demand Shock + +15% Supplier Inflation
     t0 = time.perf_counter()
     st = run_macro_stress_test(underwriter, meta_df, demand_shock_pct=-30.0, supplier_inflation_pct=15.0)
     drills.append({
-        "drill_id": "D5_MACRO_30PCT_DLG_SURVIVAL",
-        "attack": "600-merchant portfolio hit with -30% demand drop + 15% inflation",
-        "passed": st["dlg_cap_respected"] is True and st["optimized_expected_loss_pct"] < 5.0,
-        "observed": f"Naive breached ({st['naive_static_el_pct']}%); Galla held EL={st['optimized_expected_loss_pct']}% (<5%)",
+        "drill_id": "D5_MACRO_30PCT_LOSS_GUARDRAIL",
+        "attack": "Synthetic merchant sample hit with -30% demand drop + 15% inflation",
+        "passed": st["loss_guardrail_passed"] is True and st["optimized_expected_loss_pct"] < 5.0,
+        "observed": f"Synthetic baseline EL={st['naive_static_el_pct']}%; modelled scenario EL={st['optimized_expected_loss_pct']}% (application guardrail <5%)",
         "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
     })
 

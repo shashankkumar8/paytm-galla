@@ -1,19 +1,14 @@
-"""
-Paytm Galla v3.0 Production FastAPI Server.
+"""Galla Autopilot v6 - evidence-first merchant treasury prototype.
 
-Engineered to Paytm & Google Principal Staff Standards:
-  - <200ms cached joblib model boot (auto-trains if cache absent)
-  - Real custom merchant CSV upload + Cold-Start (<28d) conservative capping
-  - Multi-invoice stacking with Official Indian GSTIN Mod-36 checksum & SHA-256 dedup
-  - Live Direct-to-Supplier Disbursal with X-Idempotency-Key (409 on payload mutation)
-  - Real downloadable Ed25519-signed RBI Standardized Key Facts Statement (KFS) Binary PDF
-  - Live 3-day penalty-free RBI Cooling-Off Exit + Para 23 Frozen DLG Set Tracker
-  - Thread-locked SQLite WAL SHA-256 Chain + Binary Merkle Tree (O(log N) Web Crypto proofs)
-  - Isolated 500-Request Underwriting Benchmark (zero_state_pollution=True) + DPDP Vault
+The service provides synthetic cash-flow and underwriting scenarios, invoice parsing,
+local Ed25519-signed mandate/disclosure previews, persistent idempotency and messaging
+primitives, plus sandbox-only supplier-payment instructions. It is not a Paytm service,
+regulated lender, payment processor or live disbursal endpoint.
 """
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import threading
 import time
@@ -23,13 +18,15 @@ from pathlib import Path
 from typing import Any
 
 import joblib
+import sklearn
+from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 import os
 from fastapi import FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 import asyncio
-from fastapi.responses import FileResponse, Response, StreamingResponse
-from fastapi.staticfiles import StaticFiles
+from fastapi.responses import Response, StreamingResponse
+from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, Field
 
 from .backtest_engine import build_soundbox_morning_brief, run_5_adversarial_drills, run_isolated_underwriting_benchmark, run_macro_stress_test
@@ -73,8 +70,9 @@ from .webhooks_qstash_meta import (
     dispatch_meta_whatsapp_template,
     verify_meta_hub_signature,
     verify_qstash_signature,
+    extract_meta_whatsapp_messages,
 )
-from .observability import attach_production_middleware
+from .persistence import HybridCache, RuntimeStore
 from .underwriting_optimizer import (
     CashFlowUnderwriter,
     calculate_cooling_off_exit_payoff,
@@ -82,21 +80,75 @@ from .underwriting_optimizer import (
     simulate_flex_edi_slow_day_shield,
 )
 
-app = FastAPI(title="Paytm Galla Autopilot v5.0 - Merchant Cash-Flow & Treasury OS", version="5.0.0")
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
-metrics_registry = attach_production_middleware(app)
+APP_ENV = os.getenv("APP_ENV", "development").lower()
+app = FastAPI(
+    title="Paytm Galla Autopilot - Merchant Treasury & Working-Capital Platform",
+    version="6.1.0",
+    description="Evidence-first merchant treasury decisioning with a clearly isolated sandbox execution rail.",
+)
+ALLOWED_ORIGINS = [v.strip() for v in os.getenv(
+    "CORS_ALLOWED_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173,http://localhost:8080"
+).split(",") if v.strip()]
+app.add_middleware(CORSMiddleware, allow_origins=ALLOWED_ORIGINS, allow_methods=["GET", "POST", "OPTIONS"], allow_headers=["Content-Type", "Authorization", "X-Idempotency-Key", "X-Hub-Signature-256", "Upstash-Signature"], allow_credentials=False)
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
+LOCAL_STATE_DIR = Path(os.getenv("GALLA_STATE_DIR", str(BACKEND_ROOT / ".local")))
+LOCAL_STATE_DIR.mkdir(parents=True, exist_ok=True)
 FIXTURES_DIR = BACKEND_ROOT / "fixtures"
 BUNDLE_PATH = BACKEND_ROOT / "models" / "galla_v3_bundle.joblib"
-AUDIT_DB_PATH = BACKEND_ROOT / "galla_v3_audit.db"
+AUDIT_DB_PATH = LOCAL_STATE_DIR / "galla_audit.db"
+DATABASE_URL = os.getenv("DATABASE_URL", f"sqlite:///{LOCAL_STATE_DIR / 'galla_runtime.db'}")
+READ_REPLICA_URL = os.getenv("READ_REPLICA_URL")
+runtime_store = RuntimeStore(DATABASE_URL, READ_REPLICA_URL, pool_size=int(os.getenv("DB_POOL_SIZE", "8")))
+runtime_cache = HybridCache(os.getenv("REDIS_URL"), maxsize=1024, ttl_seconds=20)
+
+
+def _load_signing_key() -> tuple[Ed25519PrivateKey, str]:
+    """Load a stable local demo key or an injected PEM key; never package private material."""
+    pem_text = os.getenv("GALLA_SIGNING_KEY_PEM", "").replace("\\n", "\n").strip()
+    if pem_text:
+        key = serialization.load_pem_private_key(pem_text.encode("utf-8"), password=None)
+        if not isinstance(key, Ed25519PrivateKey):
+            raise RuntimeError("GALLA_SIGNING_KEY_PEM must contain an Ed25519 private key")
+        return key, "ENVIRONMENT_SECRET"
+    if APP_ENV == "production":
+        raise RuntimeError("Production requires GALLA_SIGNING_KEY_PEM from a secret manager/KMS mount")
+    key_path = Path(os.getenv("GALLA_SIGNING_KEY_PATH", str(LOCAL_STATE_DIR / "ed25519_private_key.pem")))
+    key_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        raw = key_path.read_bytes()
+    except FileNotFoundError:
+        key = Ed25519PrivateKey.generate()
+        raw = key.private_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PrivateFormat.PKCS8,
+            encryption_algorithm=serialization.NoEncryption(),
+        )
+        try:
+            fd = os.open(str(key_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(raw)
+        except FileExistsError:
+            raw = key_path.read_bytes()
+        else:
+            return key, "PERSISTED_LOCAL_DEMO_KEY"
+    key = serialization.load_pem_private_key(raw, password=None)
+    if not isinstance(key, Ed25519PrivateKey):
+        raise RuntimeError("Stored Galla signing key is not Ed25519")
+    return key, "PERSISTED_LOCAL_DEMO_KEY"
 
 
 def _load_or_train_models() -> tuple[dict[str, Any], float]:
     t0 = time.perf_counter()
     if BUNDLE_PATH.exists():
-        bundle = joblib.load(BUNDLE_PATH)
-        return bundle, round((time.perf_counter() - t0) * 1000.0, 1)
+        try:
+            bundle = joblib.load(BUNDLE_PATH)
+            versions = bundle.get("runtime_versions", {})
+            if bundle.get("bundle_schema_version") == 2 and versions.get("scikit_learn") == sklearn.__version__:
+                return bundle, round((time.perf_counter() - t0) * 1000.0, 1)
+            print("Model artifact version mismatch; rebuilding from deterministic training pipeline.", flush=True)
+        except Exception as exc:
+            print(f"Model artifact could not be loaded ({type(exc).__name__}); rebuilding safely.", flush=True)
     panel_df, meta_df = generate_merchant_panel(n_merchants=600, n_days=180, seed=42)
     fc = TemporalConformalCashflowForecaster(alpha=0.20)
     fm = fc.fit_and_evaluate(panel_df)
@@ -109,6 +161,8 @@ def _load_or_train_models() -> tuple[dict[str, Any], float]:
         "underwriter_metrics": um,
         "meta_df": meta_df,
         "demo_histories": {mid: panel_df[panel_df["merchant_id"] == mid].copy() for mid in ["M0000", "M0001", "M0002"]},
+        "bundle_schema_version": 2,
+        "runtime_versions": {"scikit_learn": sklearn.__version__, "joblib": joblib.__version__},
     }
     BUNDLE_PATH.parent.mkdir(parents=True, exist_ok=True)
     joblib.dump(bundle, BUNDLE_PATH, compress=3)
@@ -128,14 +182,25 @@ ledger = GallaAuditMerkleLedger(AUDIT_DB_PATH)
 dlg_tracker = FrozenDLGPortfolioTracker()
 dpdp_vault = GallaDPDPConsentVault()
 deduplicator = InvoiceDeduplicator()
-signing_key = Ed25519PrivateKey.generate()
+signing_key, signing_key_mode = _load_signing_key()
 autopilot = ScopedTreasuryAutopilot(signing_key)
 
 # Distributed Systems Runtime Layer (Cache, Circuit Breakers, EventBus, Queue/DLQ, Saga, Locks, Replicas, Leader/Cron)
 NODE_ID = os.getenv("GALLA_NODE_ID", "galla-api-1")
-META_APP_SECRET = os.getenv("META_APP_SECRET", "paytm_galla_meta_dev_secret_2026")
-META_VERIFY_TOKEN = os.getenv("META_VERIFY_TOKEN", "paytm_galla_verify_2026")
-QSTASH_SIGNING_SECRET = os.getenv("QSTASH_SIGNING_SECRET", "paytm_galla_qstash_signing_2026")
+META_APP_SECRET = os.getenv("META_APP_SECRET", "development-only-meta-secret-change-before-deploy")
+META_VERIFY_TOKEN = os.getenv("META_VERIFY_TOKEN", "development-only-meta-verify-token")
+QSTASH_CURRENT_SIGNING_KEY = os.getenv("QSTASH_CURRENT_SIGNING_KEY", "development-only-qstash-current-key")
+QSTASH_NEXT_SIGNING_KEY = os.getenv("QSTASH_NEXT_SIGNING_KEY", "development-only-qstash-next-key")
+QSTASH_CALLBACK_URL = os.getenv("QSTASH_CALLBACK_URL", "")
+if APP_ENV == "production":
+    required_secrets = [
+        "META_APP_SECRET", "META_VERIFY_TOKEN", "QSTASH_CURRENT_SIGNING_KEY",
+        "QSTASH_NEXT_SIGNING_KEY", "QSTASH_CALLBACK_URL",
+        "GALLA_INTERNAL_API_TOKEN", "GALLA_CRON_TOKEN",
+    ]
+    missing = [name for name in required_secrets if not os.getenv(name)]
+    if missing:
+        raise RuntimeError("Missing production integration secrets: " + ", ".join(missing))
 
 read_cache = TTLLRUCache(maxsize=512, default_ttl_sec=20.0)
 partner_re_cb = CircuitBreaker(name="partner-re-disbursal-gateway", failure_threshold=3, recovery_timeout_sec=4.0)
@@ -147,12 +212,12 @@ account_store = CreditAccountConcurrencyStore(BACKEND_ROOT / "galla_accounts.db"
 saga_orchestrator = DisbursalSagaOrchestrator(account_store, lock_manager)
 leader_cron = LeaderElectorAndCronScheduler(node_id=NODE_ID, lock_mgr=lock_manager)
 db_lab = IndexedQueryAndReplicaLab(BACKEND_ROOT / "replica_lab")
-idempotency_store: dict[str, tuple[str, dict[str, Any]]] = {}
+idempotency_store: dict[str, tuple[str, dict[str, Any]]] = {}  # compatibility cache; DB is source of truth
 kfs_pdf_cache: dict[str, bytes] = {}
 kfs_json_cache: dict[str, dict[str, Any]] = {}
 stacked_invoices_by_merchant: dict[str, list[dict[str, Any]]] = {}
 
-# Merchant store supports BOTH pre-seeded stores AND live uploaded custom CSV stores!
+# Demo merchant store supports pre-seeded profiles and custom CSVs uploaded during this process.
 merchant_histories: dict[str, Any] = dict(_bundle["demo_histories"])
 merchant_profiles: dict[str, dict[str, Any]] = {
     "M0000": {**meta_df[meta_df["merchant_id"] == "M0000"].iloc[0].to_dict(), "shop_name": "Sharma Medicos (Pharmacy)", "city": "Ghaziabad, NCR", "opening_cash": 55000.0, "default_invoice": "01_metro_pharma_gst_invoice.pdf"},
@@ -207,50 +272,24 @@ class DPDPConsentRequest(BaseModel):
 def health() -> dict[str, Any]:
     return {
         "status": "OK",
-        "product": "Paytm Galla Autopilot v5.0",
+        "product": "Paytm Galla Autopilot",
+        "version": "6.1.0",
         "boot_load_ms": boot_load_ms,
         "forecaster_metrics": forecaster_metrics,
         "underwriter_metrics": underwriter_metrics,
         "audit_integrity": ledger.verify_integrity(),
+        "runtime_store": runtime_store.snapshot(),
+        "cache_runtime": runtime_cache.snapshot(),
+        "signing_key_mode": signing_key_mode,
+        "execution_environment": "SANDBOX_ONLY",
     }
-
-
-@app.get("/api/v1/ready")
-def readiness_probe(response: Response) -> dict[str, Any]:
-    """Kubernetes readiness probe confirming forecaster, underwriter, and SQLite WAL integrity."""
-    integrity = ledger.verify_integrity()
-    wal_ok = bool(integrity.get("valid"))
-    forecaster_ok = bool(getattr(forecaster, "models", None))
-    underwriter_ok = getattr(underwriter, "gbdt_model", None) is not None
-    ready = wal_ok and forecaster_ok and underwriter_ok
-    if not ready:
-        response.status_code = 503
-    return {
-        "ready": ready,
-        "node_id": NODE_ID,
-        "boot_load_ms": boot_load_ms,
-        "audit_chain_valid": wal_ok,
-        "leader_active": leader_cron.is_leader,
-        "checks": {
-            "forecaster_loaded": forecaster_ok,
-            "underwriter_loaded": underwriter_ok,
-            "sqlite_wal_integrity": wal_ok,
-        },
-        "audit_events": integrity.get("events", 0),
-    }
-
-
-@app.get("/metrics")
-def prometheus_metrics() -> Response:
-    """Prometheus v0.0.4 scrape endpoint."""
-    return Response(
-        content=metrics_registry.render_prometheus_text(),
-        media_type="text/plain; version=0.0.4; charset=utf-8",
-    )
 
 
 @app.get("/api/v1/merchants")
 def list_merchants() -> list[dict[str, Any]]:
+    cached_merchants = runtime_cache.get_json("galla:cache:merchants:list:v1")
+    if cached_merchants is not None:
+        return cached_merchants
     out: list[dict[str, Any]] = []
     with _state_lock:
         items = list(merchant_profiles.items())
@@ -265,6 +304,7 @@ def list_merchants() -> list[dict[str, Any]]:
             "soundbox_morning_brief": build_soundbox_morning_brief(str(prof["shop_name"]), baseline["safe_to_spend_today_inr"], False),
             "stacked_invoice_count": len(stacked_invoices_by_merchant.get(mid, [])),
         })
+    runtime_cache.set_json("galla:cache:merchants:list:v1", jsonable_encoder(out), ttl_seconds=10)
     return out
 
 
@@ -287,6 +327,7 @@ async def upload_merchant_csv(
     with _state_lock:
         merchant_histories[mid] = hist_df
         merchant_profiles[mid] = meta
+    runtime_cache.invalidate("galla:cache:merchants:list:v1")
     scored = underwriter.score_merchant_with_attribution(meta)
     baseline = forecaster.forecast_14_days_and_cliff(hist_df, opening_cash_inr=float(meta["opening_cash"]), scheduled_invoices=[])
     audit = ledger.append("CUSTOM_MERCHANT_CSV_INGESTED", mid, {"rows": len(hist_df), "cold_start": meta["cold_start_mode"]})
@@ -341,7 +382,7 @@ async def analyze_invoice_and_cliff(
     )
     total_disc = round(sum(float(i.get("early_payment_savings_inr", 0.0)) for i in queue), 2)
     drawdown = max(15000.0, cliff["working_capital_gap_inr"])
-    offers = underwriter.generate_rbi_para6_multi_lender_offers(
+    offers = underwriter.generate_illustrative_lender_offer_scenarios(
         m_meta,
         requested_drawdown_inr=drawdown,
         tenor_days=14,
@@ -352,7 +393,7 @@ async def analyze_invoice_and_cliff(
     daily_preview = [d["p50_inflow_inr"] for d in cliff["forecast_14d"]]
     if len(daily_preview) >= 6:
         daily_preview[5] = round(float(m_meta["weekday_floor_p10"]) * 0.30, 2)
-    best_offer = offers["rbi_para6_unbiased_marketplace_offers"][0] if offers["rbi_para6_unbiased_marketplace_offers"] else None
+    best_offer = offers["illustrative_lender_offer_scenarios"][0] if offers["illustrative_lender_offer_scenarios"] else None
     shield = simulate_flex_edi_slow_day_shield(
         daily_sales_series=daily_preview,
         weekday_floor_p10=float(m_meta["weekday_floor_p10"]),
@@ -373,11 +414,16 @@ async def analyze_invoice_and_cliff(
         },
     )
 
+    runtime_store.enqueue_outbox("galla.invoice.analyzed", {
+        "merchant_id": merchant_id, "invoice_no": inv["invoice_no"],
+        "audit_event_id": audit["event_id"], "working_capital_gap_inr": cliff["working_capital_gap_inr"],
+    })
+
     return {
         "invoice": inv,
         "stacked_invoices": queue,
         "cashflow_cliff": cliff,
-        "rbi_para6_offers": offers,
+        "illustrative_lender_offers": offers,
         "slow_day_shield_comparison": shield,
         "soundbox_morning_brief": build_soundbox_morning_brief(str(m_meta["shop_name"]), cliff["safe_to_spend_today_inr"], cliff["cliff_detected"], cliff["working_capital_gap_inr"], cliff["cliff_date"], total_disc),
         "telemetry": {
@@ -397,23 +443,26 @@ def execute_direct_to_supplier_disbursal(
     x_idempotency_key: str | None = Header(default=None),
 ) -> dict[str, Any]:
     """
-    Execute Direct-to-Supplier End-Use Disbursal (RBI DLD 2025):
-      - Enforces X-Idempotency-Key SHA-256 replay (HTTP 409 on mutated payload)
-      - Anchors to persistent SQLite WAL Merkle Ledger & Para 23 Frozen DLG Set
-      - Generates Ed25519-signed RBI Standardized KFS Binary PDF
+    Sandbox supplier-payment instruction only; no real lender approval or money movement.
+    The regulated RE must approve the credit and execute direct-to-end-beneficiary payment.
+    - Persistent X-Idempotency-Key claim (409 for changed payload or in-flight replay)
+    - Append-only demo audit proof and a signed KFS preview, not an RE-issued final KFS
     """
     req_dict = req.model_dump()
     req_hash = hashlib.sha256(json.dumps(req_dict, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
-    if x_idempotency_key:
-        with _state_lock:
-            cached = idempotency_store.get(x_idempotency_key)
-            if cached is not None:
-                prev_hash, prev_resp = cached
-                if prev_hash != req_hash:
-                    raise HTTPException(status_code=409, detail=f"Idempotency conflict (409): key '{x_idempotency_key}' mutated.")
-                replay = dict(prev_resp)
-                replay["idempotent_replay"] = True
-                return replay
+    idem_key = (x_idempotency_key or "").strip()
+    if idem_key:
+        claim = runtime_store.claim_idempotency(idem_key, req_hash)
+        if claim["status"] == "CONFLICT":
+            raise HTTPException(status_code=409, detail="Idempotency key was already used with a different request payload.")
+        if claim["status"] == "REPLAY":
+            replay = dict(claim["response"])
+            replay["idempotent_replay"] = True
+            return replay
+        if claim["status"] in {"IN_PROGRESS", "STALE_PROCESSING"}:
+            raise HTTPException(status_code=409, detail="A request with this idempotency key is still processing or needs reconciliation. Do not submit a new key until its outcome is checked.")
+        if claim["status"] != "CLAIMED":
+            raise HTTPException(status_code=503, detail="Could not safely claim this idempotent request. Retry with the same key.")
 
     with _state_lock:
         prof = merchant_profiles.get(req.merchant_id)
@@ -425,8 +474,13 @@ def execute_direct_to_supplier_disbursal(
     now_utc = datetime.now(timezone.utc).isoformat()
     disbursal = {
         "loan_id": loan_id,
-        "status": "DISBURSED_DIRECT_TO_SUPPLIER",
-        "disbursed_utc": now_utc,
+        "status": "SANDBOX_PAYMENT_INSTRUCTION_CREATED",
+        "execution_environment": "SANDBOX_ONLY",
+        "real_funds_moved": False,
+        "partner_adapter": "SandboxFundingRail",
+        "external_transfer_reference": None,
+        "next_step": "A regulated lender and sponsoring bank must authorize and execute the transfer through their approved APIs.",
+        "created_utc": now_utc,
         "merchant_id": req.merchant_id,
         "merchant_name": merchant_name,
         "lsp_pool_passthrough": False,
@@ -449,14 +503,22 @@ def execute_direct_to_supplier_disbursal(
     with _state_lock:
         kfs_pdf_cache[loan_id] = kfs_pdf
         kfs_json_cache[loan_id] = signed_bundle
-        if x_idempotency_key:
-            idempotency_store[x_idempotency_key] = (req_hash, resp)
+        if idem_key:
+            idempotency_store[idem_key] = (req_hash, resp)
+    runtime_store.save_loan_artifact(loan_id, kfs_pdf, signed_bundle)
+    if idem_key:
+        runtime_store.complete_idempotency(idem_key, resp)
+    runtime_store.enqueue_outbox("galla.sandbox.payment_instruction.created", {
+        "loan_id": loan_id, "merchant_id": req.merchant_id,
+        "supplier_gstin": req.supplier_gstin, "amount_inr": req.sanctioned_drawdown_inr,
+        "real_funds_moved": False,
+    })
     return resp
 
 
 @app.get("/api/v1/galla/kfs/{loan_id}.pdf")
 def download_kfs_pdf(loan_id: str) -> Response:
-    pdf_bytes = kfs_pdf_cache.get(loan_id)
+    pdf_bytes = kfs_pdf_cache.get(loan_id) or runtime_store.get_loan_pdf(loan_id)
     if not pdf_bytes:
         raise HTTPException(status_code=404, detail=f"KFS PDF not found for loan {loan_id}")
     return Response(
@@ -561,11 +623,13 @@ def update_dpdp(req: DPDPConsentRequest) -> dict[str, Any]:
 
 @app.post("/api/v1/galla/dpdp/erase-optional")
 def erase_dpdp() -> dict[str, Any]:
-    return dpdp_vault.erase_optional_pdfs()
+    return dpdp_vault.preview_optional_fixture_erasure()
 
 
 @app.post("/api/v1/galla/reset")
 def reset_all() -> dict[str, str]:
+    if APP_ENV == "production":
+        raise HTTPException(status_code=403, detail="Demo reset is disabled in production.")
     with _state_lock:
         idempotency_store.clear()
         stacked_invoices_by_merchant.clear()
@@ -574,6 +638,8 @@ def reset_all() -> dict[str, str]:
     dpdp_vault.reset()
     autopilot.reset()
     read_cache.clear()
+    runtime_cache.clear()
+    runtime_store.reset_demo_state()
     partner_re_cb.reset()
     meta_wa_cb.reset()
     dispatch_queue.reset()
@@ -590,7 +656,7 @@ class WhatsAppBillRequest(BaseModel):
 
 @app.post("/api/v1/galla/analyze-whatsapp-bill")
 def analyze_whatsapp_bill(req: WhatsAppBillRequest) -> dict[str, Any]:
-    """Parse raw Hinglish WhatsApp distributor message live & run full 14-day Cliff + KFS pipeline."""
+    """Parse a sample Hinglish supplier message and run the 14-day cashflow and funding-scenario pipeline."""
     t0 = time.perf_counter()
     try:
         inv = parse_whatsapp_hinglish_bill(req.message_text, deduplicator=deduplicator)
@@ -606,7 +672,7 @@ def analyze_whatsapp_bill(req: WhatsAppBillRequest) -> dict[str, Any]:
 
     cliff = forecaster.forecast_14_days_and_cliff(m_hist, opening_cash_inr=req.opening_cash_inr, scheduled_invoices=[inv])
     drawdown = max(15000.0, cliff["working_capital_gap_inr"])
-    offers = underwriter.generate_rbi_para6_multi_lender_offers(
+    offers = underwriter.generate_illustrative_lender_offer_scenarios(
         m_meta,
         requested_drawdown_inr=drawdown,
         tenor_days=14,
@@ -616,7 +682,7 @@ def analyze_whatsapp_bill(req: WhatsAppBillRequest) -> dict[str, Any]:
     daily_preview = [d["p50_inflow_inr"] for d in cliff["forecast_14d"]]
     if len(daily_preview) >= 6:
         daily_preview[5] = round(float(m_meta["weekday_floor_p10"]) * 0.30, 2)
-    best = offers["rbi_para6_unbiased_marketplace_offers"][0] if offers["rbi_para6_unbiased_marketplace_offers"] else None
+    best = offers["illustrative_lender_offer_scenarios"][0] if offers["illustrative_lender_offer_scenarios"] else None
     shield = simulate_flex_edi_slow_day_shield(
         daily_sales_series=daily_preview,
         weekday_floor_p10=float(m_meta["weekday_floor_p10"]),
@@ -629,7 +695,7 @@ def analyze_whatsapp_bill(req: WhatsAppBillRequest) -> dict[str, Any]:
         "invoice": inv,
         "stacked_invoices": [inv],
         "cashflow_cliff": cliff,
-        "rbi_para6_offers": offers,
+        "illustrative_lender_offers": offers,
         "slow_day_shield_comparison": shield,
         "soundbox_morning_brief": build_soundbox_morning_brief(
             str(m_meta["shop_name"]), cliff["safe_to_spend_today_inr"], cliff["cliff_detected"],
@@ -660,7 +726,7 @@ class MandateUpdateRequest(BaseModel):
 
 @app.get("/api/v1/galla/cadence/{merchant_id}")
 def api_get_counterparty_cadence(merchant_id: str) -> dict[str, Any]:
-    """CADENCE (arXiv:2610.38084) Counterparty-Level Recurrence & Missing-Payment Early-Warning."""
+    """CADENCE-inspired heuristic for counterparty recurrence and missing-payment early warning."""
     return analyze_counterparty_cadence(default_counterparty_streams(merchant_id), current_day_index=180)
 
 
@@ -681,16 +747,17 @@ def api_update_mandate(req: MandateUpdateRequest) -> dict[str, Any]:
         max_flex_edi_sweep_pct=req.max_flex_edi_sweep_pct,
     )
     ledger.append("SCOPED_TREASURY_MANDATE_UPDATED", "M0000", req.model_dump())
-    return {"signed_mandate": signed}
+    runtime_cache.invalidate("galla:cache:uw:M0000")
+    runtime_store.enqueue_outbox("galla.mandate.updated", {"merchant_id": "M0000", "enabled": req.enabled})
+    return {"signed_mandate": signed, "execution_environment": "SANDBOX_ONLY"}
 
 
 @app.post("/api/v1/galla/autopilot/execute-cycle")
 def api_execute_autopilot_cycle(merchant_id: str = Query(default="M0000")) -> dict[str, Any]:
     """
-    Runs a live 3-event Autonomous Backend Treasury Cycle with ZERO human approval clicks:
-      Event 1: Valid Metro Pharma GST PDF (+2% discount) -> AUTONOMOUSLY DISBURSED (+Net Profit, KFS PDF minted!)
-      Event 2: Same PDF replayed 2 seconds later -> AUTONOMOUSLY ABORTED (SHA-256 Duplicate Guard!)
-      Event 3: Spoofed/low-discount WhatsApp bill -> AUTONOMOUSLY ABORTED (Negative Arbitrage / Invalid Mod-36!)
+    Runs a deterministic three-case sandbox decision walkthrough using sample merchant data.
+    It demonstrates a passing supplier-instruction preview, a duplicate-invoice abort and
+    a malformed/low-benefit bill abort. No lender or payment rail is contacted.
     """
     with _state_lock:
         if merchant_id not in merchant_profiles:
@@ -702,51 +769,56 @@ def api_execute_autopilot_cycle(merchant_id: str = Query(default="M0000")) -> di
     cadence = analyze_counterparty_cadence(default_counterparty_streams(merchant_id), current_day_index=180)
     el_pct = float(underwriter_metrics["portfolio_expected_loss_pct"])
 
-    # Event 1: Genuine Metro Pharma GST Invoice -> Passes all 6 gates -> Autonomous Direct-to-Supplier Disbursal!
-    pdf_raw = (FIXTURES_DIR / "01_metro_pharma_gst_invoice.pdf").read_bytes()
+    # Event 1: Use the selected merchant's own sector fixture when available.
+    # Uploaded merchants without a fixture fall back to the pharmacy sample.
+    fixture_name = Path(str(prof.get("default_invoice", "01_metro_pharma_gst_invoice.pdf"))).name
+    fixture_path = FIXTURES_DIR / fixture_name
+    if not fixture_path.is_file():
+        fixture_path = FIXTURES_DIR / "01_metro_pharma_gst_invoice.pdf"
+    pdf_raw = fixture_path.read_bytes()
     inv1 = parse_gst_invoice_pdf(pdf_raw, deduplicator=local_dedup)
     cliff1 = forecaster.forecast_14_days_and_cliff(hist, opening_cash_inr=float(prof["opening_cash"]), scheduled_invoices=[inv1])
-    res1 = autopilot.evaluate_and_execute_autonomous(
+    res1 = autopilot.evaluate_sandbox_decision(
         merchant_profile=prof, invoice=inv1, cliff_gap_inr=cliff1["working_capital_gap_inr"],
         underwriter=underwriter, portfolio_el_pct=el_pct, ledger=ledger, dlg_tracker=dlg_tracker, kfs_pdf_cache=kfs_pdf_cache,
     )
 
-    # Event 2: Duplicate Replay Attack on same PDF -> Autonomous Abort G3!
+    # Event 2: Replayed sample invoice -> duplicate guard abort.
     inv2 = parse_gst_invoice_pdf(pdf_raw, deduplicator=local_dedup)
-    res2 = autopilot.evaluate_and_execute_autonomous(
+    res2 = autopilot.evaluate_sandbox_decision(
         merchant_profile=prof, invoice=inv2, cliff_gap_inr=cliff1["working_capital_gap_inr"],
         underwriter=underwriter, portfolio_el_pct=el_pct, ledger=ledger, dlg_tracker=dlg_tracker, kfs_pdf_cache=kfs_pdf_cache,
     )
 
-    # Event 3: Low-discount negative-profit / invalid GSTIN trap -> Autonomous Abort G1/G2/G6!
+    # Event 3: Low-benefit or invalid-GSTIN sample -> policy guard abort.
     inv3 = parse_whatsapp_hinglish_bill(
         "Urgent supplier bill WA-2026-4411 Rs 95,000 due 2026-12-19, 0.2% cash discount, GSTIN 07AABCM4821K1Z0",
         deduplicator=local_dedup,
     )
-    res3 = autopilot.evaluate_and_execute_autonomous(
+    res3 = autopilot.evaluate_sandbox_decision(
         merchant_profile=prof, invoice=inv3, cliff_gap_inr=42000.0,
         underwriter=underwriter, portfolio_el_pct=el_pct, ledger=ledger, dlg_tracker=dlg_tracker, kfs_pdf_cache=kfs_pdf_cache,
     )
 
     return {
         "cadence_early_warning": cadence,
-        "autonomous_events": [res1, res2, res3],
+        "sandbox_events": [res1, res2, res3],
         "dlg_snapshot": dlg_tracker.snapshot(el_pct),
     }
 
 
 @app.get("/api/v1/galla/autopilot/stream")
 async def api_autopilot_live_stream(merchant_id: str = Query(default="M0000")) -> StreamingResponse:
-    """Live FastAPI SSE Stream showing real Soundbox ticks -> CADENCE anomaly -> Autonomous Disbursal -> Autonomous Abort."""
+    """FastAPI SSE demonstration showing synthetic events and sandbox decision outcomes."""
     cycle = api_execute_autopilot_cycle(merchant_id=merchant_id)
     cadence = cycle["cadence_early_warning"]
-    ev1, ev2, ev3 = cycle["autonomous_events"]
+    ev1, ev2, ev3 = cycle["sandbox_events"]
 
     async def _gen():
         timeline = [
-            {"step": 1, "stage": "SOUNDBOX_TICK", "severity": "INFO", "title": "P2M Settlement Received: Rs. 3,400 (0.4% MDR = Rs. 13.60 -> +Credit Power)", "detail": "Verifiable P2M ledger updated in real time."},
+            {"step": 1, "stage": "SOUNDBOX_TICK", "severity": "INFO", "title": "Sample merchant payment event: Rs. 3,400", "detail": "Synthetic event for demonstration; MDR and underwriting inputs are policy-configurable."},
             {"step": 2, "stage": "CADENCE_WARNING", "severity": "AMBER", "title": f"CADENCE Missing Payment Alert: City Clinic B2B Buyer 5 Days Overdue (P_churn=0.88)", "detail": f"Missing inflow risk: Rs.{cadence['missing_expected_inflow_risk_inr']:,.0f} | Upcoming 7d obligations: Rs.{cadence['predicted_7d_recurring_obligations_inr']:,.0f}"},
-            {"step": 3, "stage": "AUTOPILOT_EXECUTE", "severity": "SUCCESS", "title": f"{ev1['decision']} ({ev1.get('loan_id', '')})", "detail": ev1["reason"], "kfs_pdf_url": ev1.get("kfs_pdf_url", ""), "latency_ms": ev1["latency_ms"]},
+            {"step": 3, "stage": "SANDBOX_INSTRUCTION", "severity": "SUCCESS", "title": f"{ev1['decision']} ({ev1.get('loan_id', '')})", "detail": ev1["reason"], "kfs_pdf_url": ev1.get("kfs_pdf_url", ""), "latency_ms": ev1["latency_ms"]},
             {"step": 4, "stage": "AUTOPILOT_ABORT", "severity": "BLOCKED", "title": f"{ev2['decision']}", "detail": ev2["reason"], "latency_ms": ev2["latency_ms"]},
             {"step": 5, "stage": "AUTOPILOT_ABORT", "severity": "BLOCKED", "title": f"{ev3['decision']}", "detail": ev3["reason"], "latency_ms": ev3["latency_ms"]},
         ]
@@ -773,7 +845,7 @@ class PurposeCheckRequest(BaseModel):
 
 @app.post("/api/v1/galla/split-settlement")
 def api_split_settlement(req: SplitSettlementRequest) -> dict[str, Any]:
-    """Live Paytm Multi-Bank Split-Settlement + Slow-Day Shield simulator (zero PPBL dependency)."""
+    """Sandbox calculator for a proposed multi-bank split-settlement and slow-day shield policy."""
     with _state_lock:
         prof = merchant_profiles.get(req.merchant_id, merchant_profiles["M0000"])
     return route_paytm_split_settlement(
@@ -799,7 +871,7 @@ def api_collect_before_credit(
     merchant_id: str,
     working_capital_gap_inr: float = Query(default=64884.0, ge=0),
 ) -> dict[str, Any]:
-    """Trust-First Collect-Before-Credit: recover overdue B2B buyer cash at 0% interest BEFORE borrowing!"""
+    """Prepare an unverified payment-URI preview and reminder draft for a modeled overdue receivable."""
     with _state_lock:
         prof = merchant_profiles.get(merchant_id, merchant_profiles["M0000"])
     cadence = analyze_counterparty_cadence(default_counterparty_streams(merchant_id), current_day_index=180)
@@ -840,23 +912,42 @@ class WhatsAppTemplateRequest(BaseModel):
     to_e164: str = "919876543210"
     template_name: str = "paytm_galla_collect_before_credit"
     buyer_name: str = "City Clinic & Nursing Home"
-    amount_inr: float = 38000.0
-    days_overdue: int = 5
+    amount_inr: float = Field(default=38000.0, gt=0)
+    days_overdue: int = Field(default=5, ge=0)
+    consent_reference: str | None = None
+
+
+class WhatsAppConsentRequest(BaseModel):
+    phone_e164: str = Field(min_length=8, max_length=24)
+    purpose: str = Field(default="COLLECTION_REMINDER", min_length=3, max_length=80)
+    consent_reference: str = Field(min_length=6, max_length=180)
+    active: bool = True
+
+
+def _require_shared_secret(expected_env: str, supplied: str, *, allow_unconfigured_demo: bool = False) -> None:
+    expected = os.getenv(expected_env, "").strip()
+    if not expected:
+        if APP_ENV != "production" and allow_unconfigured_demo:
+            return
+        raise HTTPException(status_code=503, detail=f"{expected_env} is not configured.")
+    if not supplied or not hmac.compare_digest(expected, supplied):
+        raise HTTPException(status_code=401, detail="Invalid integration credential.")
 
 
 @app.get("/api/v1/sys/overview")
 def api_sys_overview(merchant_id: str = Query(default="M0000")) -> dict[str, Any]:
     """Unified Distributed Systems Telemetry Snapshot (Cache, Circuit Breakers, Leader, CAP, Shards, DLQ)."""
     cache_key = f"uw:{merchant_id}"
-    cached_uw = read_cache.get(cache_key)
+    cached_uw = runtime_cache.get_json("galla:cache:" + cache_key)
     if cached_uw is None:
         prof = merchant_profiles.get(merchant_id, merchant_profiles["M0000"])
         cached_uw = underwriter.score_merchant_with_attribution(prof)
-        read_cache.set(cache_key, cached_uw, ttl_sec=20.0)
+        runtime_cache.set_json("galla:cache:" + cache_key, cached_uw, ttl_seconds=20)
 
     return {
         "node_id": NODE_ID,
-        "cache": read_cache.stats(),
+        "cache": runtime_cache.snapshot(),
+        "runtime_store": runtime_store.snapshot(),
         "circuit_breakers": [partner_re_cb.snapshot(), meta_wa_cb.snapshot()],
         "leader_and_cap": leader_cron.elect_or_renew(),
         "cron_jobs": leader_cron.cron_jobs,
@@ -875,7 +966,7 @@ def api_sys_overview(merchant_id: str = Query(default="M0000")) -> dict[str, Any
 
 @app.post("/api/v1/sys/saga/execute")
 def api_sys_saga_execute(req: SagaDemoRequest) -> dict[str, Any]:
-    """Execute 4-Step Disbursal Saga (with optional Step-3 Bank Timeout -> Automatic Reverse Rollback!)."""
+    """Run the local four-step saga simulation, including optional payout-timeout compensation."""
     res = saga_orchestrator.execute_saga(
         merchant_id=req.merchant_id,
         drawdown_inr=req.drawdown_inr,
@@ -883,7 +974,9 @@ def api_sys_saga_execute(req: SagaDemoRequest) -> dict[str, Any]:
         simulate_step3_bank_failure=req.simulate_step3_bank_failure,
     )
     read_cache.invalidate(f"uw:{req.merchant_id}")
-    event_bus.publish("disbursal.saga", {"saga_id": res["saga_id"], "status": res["status"], "zero_balance_leak": res["zero_balance_leak"]})
+    event_envelope = event_bus.publish("disbursal.saga", {"saga_id": res["saga_id"], "status": res["status"], "zero_balance_leak": res["zero_balance_leak"]})
+    runtime_cache.publish("galla:events", event_envelope)
+    runtime_store.enqueue_outbox("disbursal.saga.completed", {"saga_id": res["saga_id"], "status": res["status"]})
     ledger.append("SAGA_EXECUTED", req.merchant_id, {"saga_id": res["saga_id"], "status": res["status"]})
     return res
 
@@ -898,7 +991,7 @@ def api_sys_race_drill(threads: int = Query(default=16, ge=4, le=32)) -> dict[st
 
 @app.get("/api/v1/sys/db/n-plus-one-benchmark")
 def api_sys_db_n_plus_one() -> dict[str, Any]:
-    """Live Benchmark: Naive N+1 (51 SQL queries) vs Optimized Indexed Batch JOIN (1 SQL query) + EXPLAIN QUERY PLAN."""
+    """Local SQLite lab comparing an N+1 query pattern with an indexed batch join and query plan."""
     repl = db_lab.write_primary_and_replicate("M0000", "2026-12-15", 24500.0)
     bench = db_lab.benchmark_n_plus_one_vs_indexed_batch()
     return {"replication_probe": repl, **bench}
@@ -907,9 +1000,7 @@ def api_sys_db_n_plus_one() -> dict[str, Any]:
 @app.post("/api/v1/sys/resilience/circuit-and-dlq-drill")
 def api_sys_circuit_and_dlq_drill() -> dict[str, Any]:
     """
-    Live Fault Drill demonstrating:
-      1. Circuit Breaker tripping CLOSED -> OPEN after 3 consecutive Partner RE timeouts -> fail-fast short-circuit!
-      2. Durable Message Queue exhausting retries with exponential backoff -> moving message to Dead Letter Queue (DLQ)!
+    Local fault-injection drill demonstrating breaker transitions and retry exhaustion into a DLQ state.
     """
     partner_re_cb.reset()
     attempts_log: list[dict[str, Any]] = []
@@ -942,24 +1033,84 @@ def api_sys_dlq_republish(message_id: str) -> dict[str, Any]:
 
 
 @app.post("/api/v1/sys/cron/trigger/{job_id}")
-def api_sys_trigger_cron(job_id: str) -> dict[str, Any]:
+def api_sys_trigger_cron(job_id: str, x_cron_token: str = Header(default="")) -> dict[str, Any]:
+    _require_shared_secret("GALLA_CRON_TOKEN", x_cron_token, allow_unconfigured_demo=True)
+    lease = runtime_cache.acquire_lease(f"cron:{job_id}", ttl_ms=60_000)
+    if os.getenv("REDIS_URL") and runtime_cache.client is not None and lease is None:
+        return {"job_id": job_id, "executed": False, "reason": "Another node owns the Redis-fenced cron lease."}
     try:
         res = leader_cron.trigger_cron_job(job_id)
+        res["distributed_lease"] = ({"fencing_token": lease["fencing_token"], "backend": "redis"} if lease else {"backend": "process_local_demo"})
+        event_envelope = event_bus.publish("cron.executed", res)
+        runtime_cache.publish("galla:events", event_envelope)
+        runtime_store.enqueue_outbox("cron.executed", {"job_id": job_id, "executed": res.get("executed", False)})
+        return res
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    event_bus.publish("cron.executed", res)
-    return res
+    finally:
+        if lease:
+            runtime_cache.release_lease(lease)
 
 
-@app.post("/api/v1/integrations/whatsapp/send-template")
-def api_send_meta_wa_template(req: WhatsAppTemplateRequest) -> dict[str, Any]:
-    """Send (or dry-run validate) a Meta WhatsApp Cloud API Graph API v26.0 Utility Template."""
+@app.post("/api/v1/integrations/whatsapp/consent")
+def api_record_whatsapp_consent(
+    req: WhatsAppConsentRequest,
+    x_integration_token: str = Header(default=""),
+) -> dict[str, Any]:
+    """Record consent attested by a trusted Paytm/partner backend integration."""
+    _require_shared_secret("GALLA_INTERNAL_API_TOKEN", x_integration_token)
+    phone = req.phone_e164.strip()
+    if not phone.startswith("+") or not phone[1:].isdigit():
+        raise HTTPException(status_code=422, detail="phone_e164 must use +<country-code><number> format.")
+    runtime_store.record_whatsapp_consent(
+        phone, req.purpose, req.consent_reference, req.active, "TRUSTED_PARTNER_ATTESTATION"
+    )
+    return {"status": "CONSENT_RECORDED" if req.active else "CONSENT_REVOKED", "phone_e164": phone, "purpose": req.purpose}
+
+
+@app.post("/api/v1/integrations/whatsapp/preview-template")
+def api_preview_meta_wa_template(req: WhatsAppTemplateRequest) -> dict[str, Any]:
+    """Build the exact Meta Utility Template request shape without calling Meta or sending a message."""
     payload = build_meta_whatsapp_template_payload(
         to_e164=req.to_e164,
         template_name=req.template_name,
         language_code="en",
         body_params=[req.buyer_name, f"Rs.{req.amount_inr:,.0f}", str(req.days_overdue)],
-        dynamic_url_suffix=f"pay/M0000/{int(req.amount_inr)}",
+        dynamic_url_suffix=None,
+    )
+    return {
+        "status": "PREVIEW_READY",
+        "execution_environment": "SANDBOX_ONLY",
+        "real_message_sent": False,
+        "consent_required_for_live_send": True,
+        "payload": payload,
+        "message": "Payload preview only. No Meta API request was made and no WhatsApp message was sent.",
+    }
+
+
+@app.post("/api/v1/integrations/whatsapp/send-template")
+def api_send_meta_wa_template(
+    req: WhatsAppTemplateRequest,
+    x_integration_token: str = Header(default=""),
+) -> dict[str, Any]:
+    """Dry-run by default; live sends require service auth and a persisted opt-in receipt."""
+    live_credentials = bool(os.getenv("META_WA_ACCESS_TOKEN", "").strip() and os.getenv("META_WA_PHONE_NUMBER_ID", "").strip())
+    if live_credentials:
+        _require_shared_secret("GALLA_INTERNAL_API_TOKEN", x_integration_token)
+        phone = "+" + "".join(ch for ch in req.to_e164 if ch.isdigit())
+        if not req.consent_reference or not runtime_store.has_whatsapp_consent(
+            phone, "COLLECTION_REMINDER", req.consent_reference
+        ):
+            raise HTTPException(status_code=409, detail="No active, partner-attested collection-reminder consent exists for this number.")
+    elif APP_ENV == "production":
+        raise HTTPException(status_code=503, detail="Live WhatsApp credentials are not provisioned; outbound messaging is disabled.")
+
+    payload = build_meta_whatsapp_template_payload(
+        to_e164=req.to_e164,
+        template_name=req.template_name,
+        language_code="en",
+        body_params=[req.buyer_name, f"Rs.{req.amount_inr:,.0f}", str(req.days_overdue)],
+        dynamic_url_suffix=None,
     )
     res = execute_with_retry_backoff(
         lambda: dispatch_meta_whatsapp_template(payload),
@@ -968,7 +1119,7 @@ def api_send_meta_wa_template(req: WhatsAppTemplateRequest) -> dict[str, Any]:
         timeout_sec=4.0,
         circuit_breaker=meta_wa_cb,
     )
-    event_bus.publish("whatsapp.outbound", {"template": req.template_name, "ok": res["ok"]})
+    event_bus.publish("whatsapp.outbound", {"template": req.template_name, "ok": res.get("real_message_sent", False)})
     return res
 
 
@@ -997,12 +1148,45 @@ async def api_meta_webhook_receive(
     raw = await request.body()
     if not verify_meta_hub_signature(META_APP_SECRET, raw, x_hub_signature_256):
         raise HTTPException(status_code=401, detail="Invalid X-Hub-Signature-256 HMAC signature.")
-    body = json.loads(raw.decode("utf-8"))
-    text = str(body.get("message_text", ""))
-    parsed = parse_whatsapp_hinglish_bill(text) if text else {"status": "STATUS_RECEIPT_ACK"}
-    queued = dispatch_queue.enqueue("meta.inbound.bill", {"parsed": parsed})
-    event_bus.publish("meta.webhook.verified", {"message_id": queued["message_id"]})
-    return {"verified_hmac_sha256": True, "queued_message_id": queued["message_id"], "parsed_preview": parsed}
+    try:
+        body = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise HTTPException(status_code=400, detail="Webhook body must be valid UTF-8 JSON.") from exc
+
+    messages = extract_meta_whatsapp_messages(body)
+    queued_items: list[dict[str, Any]] = []
+    for item in messages:
+        event_id = item["provider_event_id"] or hashlib.sha256(
+            (item["sender_wa_id"] + item["timestamp"] + item["message_text"]).encode("utf-8")
+        ).hexdigest()
+        is_new = runtime_store.record_inbox("meta_whatsapp", event_id, raw)
+        if not is_new:
+            queued_items.append({"provider_event_id": event_id, "status": "DUPLICATE_IGNORED"})
+            continue
+        try:
+            parsed = parse_whatsapp_hinglish_bill(item["message_text"])
+            parse_status = "PARSED"
+        except ValueError as exc:
+            parsed = {"status": "NEEDS_REVIEW", "reason": str(exc)}
+            parse_status = "NEEDS_REVIEW"
+        queued = runtime_store.enqueue_outbox("meta.inbound.bill", {
+            "provider_event_id": event_id,
+            "sender_wa_id": item["sender_wa_id"],
+            "sender_name": item["sender_name"],
+            "parsed": parsed,
+        })
+        queued_items.append({"provider_event_id": event_id, "status": parse_status, **queued})
+
+    # Meta status/read/delivery notifications are valid webhook events too; they are acked,
+    # but only inbound text messages enter the invoice workflow.
+    event_envelope = event_bus.publish("meta.webhook.verified", {"message_count": len(messages)})
+    runtime_cache.publish("galla:events", event_envelope)
+    return {
+        "verified_hmac_sha256": True,
+        "message_count": len(messages),
+        "queued_items": queued_items,
+        "execution_environment": "SANDBOX_ONLY",
+    }
 
 
 @app.post("/api/v1/webhooks/qstash/dispatch")
@@ -1014,11 +1198,22 @@ async def api_qstash_webhook_dispatch(
 ) -> dict[str, Any]:
     """Upstash QStash v2 Signed Callback Endpoint verifying Upstash-Signature & retry headers."""
     raw = await request.body()
-    if not verify_qstash_signature(QSTASH_SIGNING_SECRET, raw, upstash_signature):
-        raise HTTPException(status_code=401, detail="Invalid Upstash-Signature HMAC.")
-    payload = json.loads(raw.decode("utf-8"))
-    event_bus.publish("qstash.delivered", {"upstash_message_id": upstash_message_id, "retried": upstash_retried})
-    return {"qstash_verified": True, "upstash_message_id": upstash_message_id, "upstash_retried": upstash_retried, "payload": payload}
+    if not verify_qstash_signature(
+        QSTASH_CURRENT_SIGNING_KEY, raw, upstash_signature,
+        next_signing_secret=QSTASH_NEXT_SIGNING_KEY,
+        expected_url=QSTASH_CALLBACK_URL or None,
+    ):
+        raise HTTPException(status_code=401, detail="Invalid Upstash QStash JWT signature or claims.")
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise HTTPException(status_code=400, detail="QStash body must be valid UTF-8 JSON.") from exc
+    is_new = runtime_store.record_inbox("qstash", upstash_message_id, raw)
+    if not is_new:
+        return {"qstash_verified": True, "duplicate": True, "upstash_message_id": upstash_message_id}
+    event_envelope = event_bus.publish("qstash.delivered", {"upstash_message_id": upstash_message_id, "retried": upstash_retried})
+    runtime_cache.publish("galla:events", event_envelope)
+    return {"qstash_verified": True, "duplicate": False, "upstash_message_id": upstash_message_id, "upstash_retried": upstash_retried, "payload": payload}
 
 
 @app.post("/api/v1/sys/webhooks/simulate-signed-roundtrip")
@@ -1030,14 +1225,25 @@ def api_simulate_signed_webhooks() -> dict[str, Any]:
     }).encode("utf-8")
     from .webhooks_qstash_meta import sign_hmac_sha256
     meta_sig = "sha256=" + sign_hmac_sha256(META_APP_SECRET, sample_body)
-    qstash_headers = build_qstash_publish_headers(signing_secret=QSTASH_SIGNING_SECRET, raw_body=sample_body, retries=3)
+    qstash_headers = build_qstash_publish_headers(
+        signing_secret=QSTASH_CURRENT_SIGNING_KEY, raw_body=sample_body, retries=3,
+        callback_url=QSTASH_CALLBACK_URL or "https://galla.example/api/v1/webhooks/qstash/dispatch",
+    )
     return {
         "meta_graph_api_version": "v26.0",
         "meta_hmac_valid_body": verify_meta_hub_signature(META_APP_SECRET, sample_body, meta_sig),
         "meta_hmac_tampered_body": verify_meta_hub_signature(META_APP_SECRET, sample_body + b" ", meta_sig),
         "qstash_headers": qstash_headers,
-        "qstash_hmac_valid_body": verify_qstash_signature(QSTASH_SIGNING_SECRET, sample_body, qstash_headers["Upstash-Signature"]),
-        "qstash_hmac_tampered_body": verify_qstash_signature(QSTASH_SIGNING_SECRET, sample_body + b"!", qstash_headers["Upstash-Signature"]),
+        "qstash_jwt_valid_body": verify_qstash_signature(
+            QSTASH_CURRENT_SIGNING_KEY, sample_body, qstash_headers["Upstash-Signature"],
+            next_signing_secret=QSTASH_NEXT_SIGNING_KEY,
+            expected_url=QSTASH_CALLBACK_URL or "https://galla.example/api/v1/webhooks/qstash/dispatch",
+        ),
+        "qstash_jwt_tampered_body": verify_qstash_signature(
+            QSTASH_CURRENT_SIGNING_KEY, sample_body + b"!", qstash_headers["Upstash-Signature"],
+            next_signing_secret=QSTASH_NEXT_SIGNING_KEY,
+            expected_url=QSTASH_CALLBACK_URL or "https://galla.example/api/v1/webhooks/qstash/dispatch",
+        ),
     }
 
 
@@ -1061,22 +1267,3 @@ async def ws_galla_telemetry(websocket: WebSocket) -> None:
             await asyncio.sleep(1.5)
     except WebSocketDisconnect:
         return
-
-
-# Unified Single-Origin Production SPA Mount (serves compiled frontend/dist when present)
-_FRONTEND_DIST = BACKEND_ROOT.parent / "frontend" / "dist"
-if (_FRONTEND_DIST / "assets").exists():
-    app.mount("/assets", StaticFiles(directory=str(_FRONTEND_DIST / "assets")), name="spa-assets")
-
-
-@app.get("/{full_path:path}", include_in_schema=False)
-def serve_spa_fallback(full_path: str) -> Response:
-    if full_path.startswith(("api/", "ws/", "docs", "openapi.json", "metrics")):
-        raise HTTPException(status_code=404, detail="Endpoint not found")
-    index_file = _FRONTEND_DIST / "index.html"
-    if index_file.exists():
-        return FileResponse(str(index_file))
-    return Response(
-        content=json.dumps({"service": "Paytm Galla Autopilot v5.0 API", "docs": "/docs", "health": "/api/v1/health"}),
-        media_type="application/json",
-    )

@@ -1,15 +1,11 @@
 """
-Paytm Galla v3.0 Cash-Flow Underwriter:
-  - Non-Linear GBDT (HistGradientBoostingClassifier) + Out-of-Fold Platt Sigmoid Calibration
-    (single-model inference -> sub-millisecond p95 latency, zero 3x CV overhead!)
-    benchmarked directly against LogisticRegression (reporting ROC-AUC, KS, Brier, ECE)
-  - Exact Additive Feature Attributions + Cold-Start Cap Protection (<28d merchants capped 50%)
-  - RBI Digital Lending Directions 2025 (RBI/2025-26/36):
-      * Para 6 unbiased multi-lender KFS marketplace
-      * Direct-to-Supplier end-use disbursal (zero LSP pool pass-through)
-      * Mandatory >=1-day (3-day configured) penalty-free Cooling-Off Exit calculator
-      * Para 23 (<5% DLG) cap guardrail
-  - Slow-Day Flex-EDI Shield vs Rigid EDI + NPCI 2026 0.4% MDR-to-Credit Arbitrage
+Galla Autopilot synthetic merchant cash-flow scoring and scenario models.
+
+All training data, offer terms, predicted limits and portfolio loss thresholds in this
+module are synthetic demonstration inputs. They are not lender underwriting, a credit
+approval, a regulatory compliance assessment, or evidence that a payment fee changes
+credit eligibility. Integrations with regulated entities and scheme-rule validation
+are separate deployment gates.
 """
 from __future__ import annotations
 
@@ -32,16 +28,17 @@ FEATURE_LABELS = {
     "vol_cv_60d": "60-Day Sales Volatility (CV)",
     "trend_30v60": "30-Day vs 60-Day Growth Trend",
     "refund_rate": "Customer Refund / Dispute Rate",
-    "p2m_share": "Verified Paytm P2M Settlement Share",
-    "tenure_months": "Paytm Soundbox / EDC Active Tenure",
+    "p2m_share": "Sample P2M Settlement Share (Synthetic Feature)",
+    "tenure_months": "Merchant Acceptance Tenure (Synthetic Feature)",
     "active_days_ratio": "Active Selling Days Consistency",
     "weekday_floor_p10": "Conservative P10 Weekday Inflow Floor",
 }
 
+# Synthetic offer scenarios. These are not quotations or rates from real lenders.
 PARTNER_LENDERS = [
-    {"re_name": "Hero FinCorp Ltd (NBFC)", "base_apr": 15.0, "max_pd": 0.16, "processing_fee_pct": 0.50, "cooling_off_days": 3},
-    {"re_name": "Aditya Birla Finance Ltd (NBFC)", "base_apr": 14.2, "max_pd": 0.12, "processing_fee_pct": 0.45, "cooling_off_days": 3},
-    {"re_name": "HDFC Bank MSME Line (RE)", "base_apr": 13.4, "max_pd": 0.085, "processing_fee_pct": 0.35, "cooling_off_days": 3},
+    {"re_name": "Sample Partner RE A (Synthetic Offer)", "base_apr": 15.0, "max_pd": 0.16, "processing_fee_pct": 0.50, "cooling_off_days": 3},
+    {"re_name": "Sample Partner RE B (Synthetic Offer)", "base_apr": 14.2, "max_pd": 0.12, "processing_fee_pct": 0.45, "cooling_off_days": 3},
+    {"re_name": "Sample Partner RE C (Synthetic Offer)", "base_apr": 13.4, "max_pd": 0.085, "processing_fee_pct": 0.35, "cooling_off_days": 3},
 ]
 
 
@@ -68,7 +65,11 @@ def expected_calibration_error(y_true: np.ndarray, y_prob: np.ndarray, n_bins: i
 
 
 def calculate_npci_2026_upi_mdr(ticket_inr: float, is_p2pm_exempt: bool = False) -> float:
-    """NPCI 2026 UPI MDR: 0% <= Rs.2,000 or P2PM <= Rs.1L/mo; 0.4% capped at Rs.300 above Rs.2,000."""
+    """Illustrate the notified 0.4% MDR for qualifying P2M tickets above Rs.2,000.
+
+    The Rs.300 cap applies for transaction values of Rs.75,000 and above.
+    Exemptions are represented by the caller flag and must be checked against current scheme rules.
+    """
     if is_p2pm_exempt or ticket_inr <= 2000.0:
         return 0.0
     return round(min(300.0, ticket_inr * 0.004), 2)
@@ -98,7 +99,8 @@ def calculate_cooling_off_exit_payoff(
         "processing_fee_retained_inr": round(processing_fee_retained_inr, 2),
         "prepayment_penalty_inr": 0.0,
         "total_exit_payoff_inr": total_payoff,
-        "rbi_compliance_note": "Zero foreclosure penalty per RBI Digital Lending Directions, 2025.",
+        "policy_note": "Illustrative zero-penalty cooling-off payoff calculation. The regulated entity must supply its applicable Board-approved cooling-off policy and compliant loan terms.",
+        "regulatory_compliance_assessed": False,
     }
 
 
@@ -205,8 +207,9 @@ class CashFlowUnderwriter:
             "approval_rate_pct": round(float(np.mean(approved_mask)) * 100.0, 2),
             "unfiltered_expected_loss_pct": round(unfiltered_el * 100.0, 2),
             "portfolio_expected_loss_pct": round(portfolio_el * 100.0, 2),
-            "rbi_dlg_cap_pct": 5.0,
-            "dlg_compliant": (portfolio_el * 100.0) < 5.0,
+            "synthetic_loss_guardrail_pct": 5.0,
+            "loss_guardrail_passed": (portfolio_el * 100.0) < 5.0,
+            "regulatory_dlg_compliance_assessed": False,
         }
         return self.metrics
 
@@ -245,15 +248,16 @@ class CashFlowUnderwriter:
         return {
             "predicted_pd": round(pd_val, 4),
             "expected_loss_pct": expected_loss_pct,
-            "rbi_dlg_cap_pct": 5.0,
-            "within_dlg_cap": expected_loss_pct < 5.0,
+            "synthetic_loss_guardrail_pct": 5.0,
+            "within_synthetic_loss_guardrail": expected_loss_pct < 5.0,
+            "regulatory_dlg_compliance_assessed": False,
             "cold_start_cap_applied": cold_start,
-            "pre_approved_limit_inr": max_limit_inr,
+            "modelled_limit_estimate_inr": max_limit_inr,
             "exact_feature_attributions": drivers,
             "additivity_check_error": round(abs((self._intercept + float(np.sum(contribs))) - logit), 6),
         }
 
-    def generate_rbi_para6_multi_lender_offers(
+    def generate_illustrative_lender_offer_scenarios(
         self,
         merchant: dict[str, Any],
         requested_drawdown_inr: float,
@@ -264,7 +268,7 @@ class CashFlowUnderwriter:
         scored = self.score_merchant_with_attribution(merchant)
         pd_val = scored["predicted_pd"]
         effective_pd = pd_val * (0.80 if direct_to_supplier_gstin else 1.0)
-        drawdown = min(requested_drawdown_inr, scored["pre_approved_limit_inr"])
+        drawdown = min(requested_drawdown_inr, scored["modelled_limit_estimate_inr"])
 
         offers: list[dict[str, Any]] = []
         for re_info in PARTNER_LENDERS:
@@ -290,7 +294,7 @@ class CashFlowUnderwriter:
                     "total_credit_cost_inr": total_cost_inr,
                     "kfs_all_in_apr_pct": all_in_apr,
                     "cooling_off_period_days": re_info["cooling_off_days"],
-                    "disbursal_mode": "DIRECT_TO_VERIFIED_SUPPLIER_END_USE" if direct_to_supplier_gstin else "DIRECT_TO_MERCHANT_BANK",
+                    "disbursal_mode": "SANDBOX_SUPPLIER_INSTRUCTION_PREVIEW" if direct_to_supplier_gstin else "SANDBOX_MERCHANT_ROUTE_PREVIEW",
                     "lsp_pool_passthrough": False,
                     "optimal_flex_sweep_pct": optimal_sweep_pct,
                     "early_discount_savings_inr": round(early_discount_savings_inr, 2),
@@ -301,7 +305,7 @@ class CashFlowUnderwriter:
         return {
             "underwriting": scored,
             "effective_pd_after_end_use_control": round(effective_pd, 4),
-            "rbi_para6_unbiased_marketplace_offers": offers,
+            "illustrative_lender_offer_scenarios": offers,
             "matched_lender_count": len(offers),
         }
 
@@ -375,7 +379,7 @@ def compute_mdr_to_credit_arbitrage(
     mdr_per_txn = calculate_npci_2026_upi_mdr(avg_large_ticket_inr, is_p2pm_exempt=False)
     monthly_mdr_cost = round(n_txns * mdr_per_txn, 2)
 
-    unlocked_limit_delta = round(max(0.0, s_trans["pre_approved_limit_inr"] - s_dodge["pre_approved_limit_inr"]), 2)
+    unlocked_limit_delta = round(max(0.0, s_trans["modelled_limit_estimate_inr"] - s_dodge["modelled_limit_estimate_inr"]), 2)
     apr_drop_bps = int(round(max(0.0, (s_dodge["predicted_pd"] - s_trans["predicted_pd"]) * 36.0 * 100.0)))
     captured_discount_inr = round(unlocked_limit_delta * 1.5 * (supplier_cash_discount_pct / 100.0), 2)
     credit_cost_12d = round(unlocked_limit_delta * 1.5 * (0.15 * 12.0 / 365.0 + 0.0035), 2)
@@ -384,12 +388,20 @@ def compute_mdr_to_credit_arbitrage(
 
     return {
         "monthly_large_p2m_gmv_inr": round(monthly_large_p2m_gmv_inr, 2),
-        "mdr_rate_applied": "0.4% capped at Rs.300 (>Rs.2,000 P2M)",
+        "mdr_rate_applied": "0.4% on qualifying P2M tickets above Rs.2,000; Rs.300 cap at Rs.75,000+",
+        "simulation_only": True,
+        "causal_claim": False,
+        "assumptions": {
+            "average_ticket_inr": round(avg_large_ticket_inr, 2),
+            "supplier_cash_discount_pct": round(supplier_cash_discount_pct, 2),
+            "credit_holding_days": 12,
+            "note": "Synthetic model counterfactual; not observed causal uplift, sanctioned credit or a merchant promise."
+        },
         "monthly_mdr_cost_inr": monthly_mdr_cost,
         "pd_if_dodging_mdr": s_dodge["predicted_pd"],
         "pd_if_transparent_p2m": s_trans["predicted_pd"],
-        "limit_if_dodging_inr": s_dodge["pre_approved_limit_inr"],
-        "limit_if_transparent_inr": s_trans["pre_approved_limit_inr"],
+        "limit_if_dodging_inr": s_dodge["modelled_limit_estimate_inr"],
+        "limit_if_transparent_inr": s_trans["modelled_limit_estimate_inr"],
         "unlocked_credit_limit_delta_inr": unlocked_limit_delta,
         "estimated_apr_reduction_bps": apr_drop_bps,
         "captured_supplier_discount_inr": captured_discount_inr,

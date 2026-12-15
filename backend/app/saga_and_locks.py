@@ -1,10 +1,10 @@
 """
-Distributed Transactions, Concurrency Control & Coordination Primitives:
-  1. DistributedLockManager: lease-TTL lock with monotonic fencing tokens (Redis SET NX PX semantics)
-  2. Optimistic Locking (CAS version check -> 409 Conflict) + Pessimistic Locking (BEGIN IMMEDIATE / FOR UPDATE)
-  3. 4-Step Orchestrated Disbursal Saga with Automatic Reverse Compensating Transactions
-  4. Lease-Based Leader Election ensuring singleton Cron Job execution without split-brain
-  5. Explicit CAP Theorem Architecture Split (CP Core Ledger vs AP Read Replicas & Notifications)
+Local concurrency and coordination demonstrations:
+  1. In-process lease manager with TTL and monotonic fencing-token example
+  2. Optimistic CAS and SQLite pessimistic transaction locking
+  3. Four-step sandbox saga with local compensating actions
+  4. In-process leader-election demonstration; API cron route uses a Redis lease separately
+  5. CAP trade-off notes for future shared, strongly consistent financial services
 """
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ class OptimisticLockConflict(RuntimeError):
 
 
 class DistributedLockManager:
-    """In-process Redis-compatible distributed lock with lease TTL and monotonic fencing tokens."""
+    """Single-process lease lock lab; it is not a cross-process distributed lock."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -260,16 +260,15 @@ class CreditAccountConcurrencyStore:
 
 class DisbursalSagaOrchestrator:
     """
-    4-Step Distributed Transaction Saga with Automatic Reverse Compensation:
-      S1: Acquire Distributed Lock + Reserve Merchant Credit Limit (Optimistic CAS)
-      S2: Reserve RBI Para 23 Frozen DLG Headroom (5% of drawdown)
-      S3: Execute Partner RE Direct-to-Supplier NEFT/IMPS Payout (supports fault injection!)
-      S4: Anchor Audit Hash & Release Lock
+    Four-step local saga demonstration with compensating actions in a SQLite-backed sample ledger:
+      S1: Acquire a process-local lease and reserve a sample limit (optimistic CAS)
+      S2: Reserve an application-defined scenario buffer
+      S3: Simulate a partner payout outcome; no external bank call occurs
+      S4: Record the local saga result and release the lease
 
-    If S3 fails (bank timeout / NEFT reject), executes compensating actions:
-      C2: Release Frozen DLG Headroom
-      C1: Refund Reserved Merchant Credit Limit
-      -> Guarantees atomic business consistency across services with ZERO orphaned locks!
+    On an injected Step 3 failure, local reservation changes are compensated. This is not
+    an ACID transaction across partner services and does not prove a real payment can be
+    rolled back. A real payout requires provider status queries and explicit reversal logic.
     """
 
     def __init__(self, account_store: CreditAccountConcurrencyStore, lock_mgr: DistributedLockManager) -> None:
@@ -305,29 +304,29 @@ class DisbursalSagaOrchestrator:
             s1_done = True
             steps.append({"step": "S1_RESERVE_CREDIT_LIMIT", "status": "COMMITTED", "fencing_token": fencing_token, "available_after": acct_s1["available_limit_inr"]})
 
-            # S2: Reserve 5% RBI Para 23 DLG Headroom (Pessimistic Lock)
+            # S2: Reserve the synthetic scenario loss buffer (pessimistic lock)
             acct_s2 = self.account_store.adjust_pessimistic(merchant_id, delta_limit_inr=0.0, delta_dlg_inr=dlg_slice)
             s2_done = True
-            steps.append({"step": "S2_LOCK_RBI_DLG_HEADROOM", "status": "COMMITTED", "dlg_reserved_after": acct_s2["dlg_reserved_inr"]})
+            steps.append({"step": "S2_LOCK_SYNTHETIC_SCENARIO_BUFFER", "status": "COMMITTED", "buffer_reserved_after_inr": acct_s2["dlg_reserved_inr"]})
 
-            # S3: Partner RE Direct-to-Supplier Payout
+            # S3: Simulated Partner RE Supplier Payout
             if simulate_step3_bank_failure:
-                raise TimeoutError("Partner RE NEFT/IMPS gateway timed out (HTTP 504) during supplier payout.")
-            steps.append({"step": "S3_RE_DIRECT_SUPPLIER_PAYOUT", "status": "COMMITTED", "beneficiary_gstin": supplier_gstin, "amount_inr": drawdown_inr})
+                raise TimeoutError("Simulated partner-RE payout gateway timeout (HTTP 504) in sandbox.")
+            steps.append({"step": "S3_SANDBOX_SUPPLIER_PAYOUT_PREVIEW", "status": "SIMULATED", "beneficiary_gstin": supplier_gstin, "amount_inr": drawdown_inr, "real_funds_moved": False})
 
-            # S4: Finalize Saga
-            steps.append({"step": "S4_MINT_KFS_AND_ANCHOR_MERKLE", "status": "COMMITTED"})
-            status = "SAGA_COMMITTED"
+            # S4: Finalize the local simulation record.
+            steps.append({"step": "S4_RECORD_SANDBOX_RESULT", "status": "COMMITTED"})
+            status = "SANDBOX_SAGA_COMPLETED"
         except Exception as exc:
-            steps.append({"step": "S3_RE_DIRECT_SUPPLIER_PAYOUT", "status": "FAILED", "error": str(exc)})
+            steps.append({"step": "S3_SANDBOX_SUPPLIER_PAYOUT_PREVIEW", "status": "FAILED", "error": str(exc), "real_funds_moved": False})
             # Reverse Compensating Transactions!
             if s2_done:
                 acct_c2 = self.account_store.adjust_pessimistic(merchant_id, delta_limit_inr=0.0, delta_dlg_inr=-dlg_slice)
-                steps.append({"step": "C2_COMPENSATE_RELEASE_DLG", "status": "COMPENSATED", "dlg_reserved_after": acct_c2["dlg_reserved_inr"]})
+                steps.append({"step": "C2_COMPENSATE_RELEASE_SCENARIO_BUFFER", "status": "COMPENSATED", "dlg_reserved_after": acct_c2["dlg_reserved_inr"]})
             if s1_done:
                 acct_c1 = self.account_store.adjust_pessimistic(merchant_id, delta_limit_inr=drawdown_inr, delta_dlg_inr=0.0)
                 steps.append({"step": "C1_COMPENSATE_REFUND_LIMIT", "status": "COMPENSATED", "available_after": acct_c1["available_limit_inr"]})
-            status = "SAGA_COMPENSATED_CLEAN_ROLLBACK"
+            status = "SANDBOX_SAGA_COMPENSATED"
         finally:
             self.lock_mgr.release(lock_key, owner_id=owner_id)
 
@@ -343,7 +342,7 @@ class DisbursalSagaOrchestrator:
             "dlg_after_inr": acct_after["dlg_reserved_inr"],
             "zero_balance_leak": (
                 acct_before["available_limit_inr"] == acct_after["available_limit_inr"]
-                if status == "SAGA_COMPENSATED_CLEAN_ROLLBACK"
+                if status == "SANDBOX_SAGA_COMPENSATED"
                 else True
             ),
             "steps": steps,
@@ -356,9 +355,9 @@ class DisbursalSagaOrchestrator:
 
 class LeaderElectorAndCronScheduler:
     """
-    Lease-Based Leader Election (Raft/etcd lease model) + Singleton Cron Jobs:
-    Guarantees only the elected leader node executes scheduled Paytm Galla jobs
-    (08:00 IST Soundbox Morning Brief, 02:00 IST TCP Calibration, Monthly RBI Para 23 DLG).
+    In-process leader-election lab and sample job catalogue. The actual protected cron
+    endpoint obtains a Redis lease in the API layer; this class is not Raft/etcd and does
+    not run a durable scheduler by itself.
     """
 
     def __init__(self, node_id: str, lock_mgr: DistributedLockManager) -> None:
@@ -367,9 +366,9 @@ class LeaderElectorAndCronScheduler:
         self.term = 0
         self.is_leader = False
         self.cron_jobs = [
-            {"job_id": "CRON_MORNING_SOUNDBOX_BRIEF", "schedule": "0 8 * * * (IST)", "description": "Dispatch daily Safe-to-Spend & CADENCE brief to 1.64 Cr Soundboxes", "last_run_utc": None, "runs": 0},
+            {"job_id": "CRON_MORNING_SOUNDBOX_BRIEF", "schedule": "0 8 * * * (IST)", "description": "Generate sample merchant Safe-to-Spend & recurrence brief (sandbox)", "last_run_utc": None, "runs": 0},
             {"job_id": "CRON_NIGHTLY_TCP_RECALIBRATION", "schedule": "0 2 * * * (IST)", "description": "Recalibrate P10/P90 conformal quantiles on trailing 25-day residuals", "last_run_utc": None, "runs": 0},
-            {"job_id": "CRON_MONTHLY_RBI_PARA23_DLG", "schedule": "0 9 5 * * (IST)", "description": "Publish Ed25519-signed monthly Frozen DLG Set disclosure (<=7 working days)", "last_run_utc": None, "runs": 0},
+            {"job_id": "CRON_MONTHLY_SYNTHETIC_PORTFOLIO_SNAPSHOT", "schedule": "0 9 5 * * (IST)", "description": "Publish a signed synthetic portfolio scenario snapshot (demo only)", "last_run_utc": None, "runs": 0},
         ]
         self.elect_or_renew()
 
@@ -384,8 +383,8 @@ class LeaderElectorAndCronScheduler:
             "fencing_term": self.term,
             "lease_ttl_sec": lease_ttl_sec,
             "cap_profile": {
-                "core_disbursal_and_ledger": "CP (Strong Consistency + Idempotency + Pessimistic/CAS Locks)",
-                "read_replicas_cache_notifications": "AP -> Eventual Consistency (Read Replicas + TTL Cache + QStash Async Fan-out)",
+                "sandbox_account_store": "Single-process SQLite demo; not a shared financial ledger",
+                "read_replicas_cache_notifications": "AP / eventual-consistency design example; replica lag must be tolerated",
             },
         }
 

@@ -1,5 +1,5 @@
 /// <reference types="vite/client" />
-export const API_BASE = import.meta.env.VITE_API_BASE || "http://127.0.0.1:8000";
+export const API_BASE = import.meta.env.VITE_API_BASE ?? "";
 
 export async function fetchHealth() {
   const res = await fetch(`${API_BASE}/api/v1/health`);
@@ -269,6 +269,16 @@ export async function republishDlqMessage(messageId: string) {
   return res.json();
 }
 
+export async function previewMetaWaTemplate() {
+  const res = await fetch(`${API_BASE}/api/v1/integrations/whatsapp/preview-template`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ to_e164: "919876543210", template_name: "paytm_galla_collect_before_credit", buyer_name: "City Clinic", amount_inr: 38000, days_overdue: 5 }),
+  });
+  if (!res.ok) throw new Error(await res.text());
+  return res.json();
+}
+
 export async function sendMetaWaTemplate() {
   const res = await fetch(`${API_BASE}/api/v1/integrations/whatsapp/send-template`, {
     method: "POST",
@@ -287,6 +297,12 @@ export async function simulateSignedWebhooks() {
 
 export async function triggerLeaderCron(jobId: string) {
   const res = await fetch(`${API_BASE}/api/v1/sys/cron/trigger/${encodeURIComponent(jobId)}`, { method: "POST" });
+  if (!res.ok) throw new Error(await res.text());
+  return res.json();
+}
+
+export async function runAutopilotCycle(merchantId: string) {
+  const res = await fetch(`${API_BASE}/api/v1/galla/autopilot/execute-cycle?merchant_id=${encodeURIComponent(merchantId)}`, { method: "POST" });
   if (!res.ok) throw new Error(await res.text());
   return res.json();
 }

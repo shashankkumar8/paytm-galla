@@ -1,0 +1,117 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: paytm-galla-frontend
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: paytm-galla-frontend
+  template:
+    metadata:
+      labels:
+        app: paytm-galla-frontend
+    spec:
+      containers:
+        - name: frontend
+          image: ghcr.io/shashankkumar8/paytm-galla-frontend:6.1.0
+          ports:
+            - containerPort: 80
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 80
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: paytm-galla-frontend
+spec:
+  selector:
+    app: paytm-galla-frontend
+  ports:
+    - port: 80
+      targetPort: 80
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: paytm-galla-nginx-config
+data:
+  nginx.conf: |
+    worker_processes auto;
+    events { worker_connections 2048; }
+    http {
+      upstream api_pool { least_conn; server paytm-galla-api:80; keepalive 32; }
+      server {
+        listen 80;
+        client_max_body_size 20m;
+        location /ws/ {
+          proxy_pass http://api_pool;
+          proxy_http_version 1.1;
+          proxy_set_header Upgrade $http_upgrade;
+          proxy_set_header Connection "upgrade";
+          proxy_set_header Host $host;
+          proxy_read_timeout 300s;
+        }
+        location /api/v1/galla/autopilot/stream {
+          proxy_pass http://api_pool;
+          proxy_http_version 1.1;
+          proxy_set_header Connection "";
+          proxy_buffering off;
+          proxy_read_timeout 300s;
+        }
+        location /api/ {
+          proxy_pass http://api_pool;
+          proxy_set_header Host $host;
+          proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+          proxy_connect_timeout 3s;
+          proxy_read_timeout 15s;
+        }
+        location / { proxy_pass http://paytm-galla-frontend:80; }
+      }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: paytm-galla-gateway
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: paytm-galla-gateway
+  template:
+    metadata:
+      labels:
+        app: paytm-galla-gateway
+    spec:
+      containers:
+        - name: nginx
+          image: nginx:1.27-alpine
+          ports:
+            - containerPort: 80
+          volumeMounts:
+            - name: nginx-config
+              mountPath: /etc/nginx/nginx.conf
+              subPath: nginx.conf
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 80
+      volumes:
+        - name: nginx-config
+          configMap:
+            name: paytm-galla-nginx-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: paytm-galla-gateway
+spec:
+  type: LoadBalancer
+  selector:
+    app: paytm-galla-gateway
+  ports:
+    - port: 80
+      targetPort: 80

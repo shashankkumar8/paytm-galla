@@ -1,14 +1,11 @@
 """
-Paytm Galla Autopilot - Autonomous Backend Working-Capital & Treasury Execution Layer.
+Paytm Galla Autopilot - merchant working-capital decisioning prototype.
 
-Grounded in:
-  1. CADENCE (arXiv:2610.38084v1, Oct 27, 2026): Counterparty-level calendar-aware
-     recurrence & "missing expected payment" early-warning detection.
-  2. Bounded Agentic Commerce (Stripe Shared Payment Tokens 2026 + AP2 / ERC-8183,
-     arXiv:2604.15367v2): Cryptographically scoped merchant treasury mandates that
-     autonomously execute ONLY net-positive arbitrage settlements inside strict bounds.
-  3. NPCI UPI MDR Framework (effective Oct 15, 2026): Real-time per-ticket MDR vs.
-     verifiable credit-spread benefit computation.
+The counterparty detector below is a transparent, CADENCE-inspired recurrence and
+absence heuristic using mean inter-arrival time and a bounded sigmoid score. It is
+not an implementation of the CADENCE research model. Mandates, lender offers,
+MDR calculations and supplier-payment instructions are demonstration logic; they
+do not connect to Paytm rails, sanction credit or move real funds.
 """
 from __future__ import annotations
 
@@ -96,7 +93,7 @@ def analyze_counterparty_cadence(
         })
 
     return {
-        "method": "CADENCE Counterparty-Level Recurrence & Absence Model (arXiv:2610.38084)",
+        "method": "CADENCE-inspired recurrence/absence heuristic (demo; not the CADENCE paper model)",
         "streams_monitored": len(analyzed),
         "missing_expected_inflow_risk_inr": round(missing_inflow_risk_inr, 2),
         "predicted_7d_recurring_obligations_inr": round(upcoming_7d_obligations_inr, 2),
@@ -112,6 +109,12 @@ def default_counterparty_streams(merchant_id: str) -> list[dict[str, Any]]:
             {"counterparty": "Apex Electronics Wholesale", "direction": "OUTFLOW", "event_days": [112, 127, 142, 157, 172], "amounts_inr": [182000, 185000, 190000, 188000, 189728]},
             {"counterparty": "Shop Lease & Mall Maintenance", "direction": "OUTFLOW", "event_days": [90, 120, 150], "amounts_inr": [42000, 42000, 42000]},
         ]
+    if merchant_id == "M0002":
+        return [
+            {"counterparty": "Local Restaurant & Canteen Buyers", "direction": "INFLOW", "event_days": [126, 138, 150, 162, 174], "amounts_inr": [24500, 26200, 25100, 27800, 26900]},
+            {"counterparty": "Bharat FMCG & Grain Wholesale", "direction": "OUTFLOW", "event_days": [120, 134, 148, 162, 176], "amounts_inr": [118000, 121500, 124000, 126500, 129600]},
+            {"counterparty": "Warehouse Rent & Loading", "direction": "OUTFLOW", "event_days": [90, 120, 150], "amounts_inr": [18000, 18000, 18000]},
+        ]
     return [
         # Regular B2B buyer expected every 7 days (last paid Day 168 -> now Day 180 -> 5 days overdue!)
         {"counterparty": "City Clinic & Nursing Home (B2B Buyer)", "direction": "INFLOW", "event_days": [140, 147, 154, 161, 168], "amounts_inr": [36000, 38500, 37000, 39000, 38000]},
@@ -124,17 +127,14 @@ def default_counterparty_streams(merchant_id: str) -> list[dict[str, Any]]:
 
 # ------------------------------------------------------------------
 # PRIMITIVE 2: Cryptographically Scoped Galla Treasury Mandate
-#              + Autonomous Backend Guarded Execution Engine
+#              + Sandbox-Only Backend Decision State Machine
 # ------------------------------------------------------------------
 class ScopedTreasuryAutopilot:
     """
-    Bounded autonomous execution engine modeled after Stripe Shared Payment Tokens (2026)
-    and AP2/ERC-8183 guarded payment state machines.
-
-    When an e-invoice or WhatsApp supplier bill enters the backend queue, the Autopilot
-    autonomously verifies 6 cryptographic & financial invariants and EITHER:
-      - AUTONOMOUSLY EXECUTES Direct-to-Supplier disbursal (capturing net cash-discount profit)
-      - OR AUTONOMOUSLY ABORTS with exact machine-auditable rejection code!
+    Six-gate decision simulator for an Ed25519-signed demo mandate. It can pass or
+    abort a synthetic scenario and prepare a sandbox supplier-payment instruction.
+    It never sanctions credit, calls a lender or moves funds. A contracted RE and
+    approved payment service must independently authorize any real financial action.
     """
 
     def __init__(self, signing_key: Ed25519PrivateKey) -> None:
@@ -186,7 +186,7 @@ class ScopedTreasuryAutopilot:
             self.signed_mandate = sign_ed25519(self.mandate, self.signing_key)
             return dict(self.signed_mandate)
 
-    def evaluate_and_execute_autonomous(
+    def evaluate_sandbox_decision(
         self,
         *,
         merchant_profile: dict[str, Any],
@@ -199,12 +199,12 @@ class ScopedTreasuryAutopilot:
         kfs_pdf_cache: dict[str, bytes],
     ) -> dict[str, Any]:
         """
-        6-Gate Autonomous Guarded Execution State Machine:
+        6-Gate Sandbox Decision State Machine (no external financial execution):
           G1: Mandate Active & Scoped GSTIN Allowlist Check
           G2: Official Mod-36 GSTIN Checksum Check
           G3: SHA-256 Duplicate-Financing Replay Guard
-          G4: RBI Para 23 Portfolio DLG Ceiling (<4.5% safety buffer under 5.0% cap)
-          G5: RBI Para 6 Matched Lender & Disbursal Amount Bound
+          G4: Application-defined portfolio loss guardrail (synthetic threshold)
+          G5: Synthetic lender-offer scenario and merchant mandate bounds
           G6: Positive Net Arbitrage Profit Bound (Early Discount - Credit Cost >= min_net_profit)
         """
         t0 = time.perf_counter()
@@ -238,23 +238,23 @@ class ScopedTreasuryAutopilot:
             abort_code = "ABORTED_DUPLICATE_FINANCING"
             abort_reason = "Invoice SHA-256 fingerprint was already financed/queued."
 
-        # Gate 4: RBI Para 23 Portfolio DLG Ceiling
+        # Gate 4: Application-defined synthetic portfolio loss guardrail
         g4_ok = portfolio_el_pct < float(m["dlg_hard_abort_el_pct"])
-        gates.append({"gate": "G4_RBI_PARA23_DLG_GUARD", "passed": g4_ok, "detail": f"EL={portfolio_el_pct}% < {m['dlg_hard_abort_el_pct']}%"})
+        gates.append({"gate": "G4_SYNTHETIC_LOSS_GUARDRAIL", "passed": g4_ok, "detail": f"EL={portfolio_el_pct}% < {m['dlg_hard_abort_el_pct']}%"})
         if not g4_ok and not abort_code:
-            abort_code = "ABORTED_DLG_CAP_HEADROOM"
+            abort_code = "ABORTED_SYNTHETIC_LOSS_GUARDRAIL"
             abort_reason = f"Portfolio EL ({portfolio_el_pct}%) breached autopilot safety buffer."
 
-        # Gate 5 & 6: Match Lowest-APR RBI Para 6 Lender & Verify Net Positive Arbitrage Profit!
+        # Gate 5 & 6: Evaluate synthetic offer scenario against the mandate and profit floor
         drawdown_req = max(15000.0, float(cliff_gap_inr))
-        offers_res = underwriter.generate_rbi_para6_multi_lender_offers(
+        offers_res = underwriter.generate_illustrative_lender_offer_scenarios(
             merchant_profile,
             requested_drawdown_inr=drawdown_req,
             tenor_days=14,
             early_discount_savings_inr=float(invoice.get("early_payment_savings_inr", 0.0)),
             direct_to_supplier_gstin=gstin if gstin_valid else "",
         )
-        offers = offers_res["rbi_para6_unbiased_marketplace_offers"]
+        offers = offers_res["illustrative_lender_offer_scenarios"]
         best = offers[0] if offers else None
 
         g5_ok = bool(best and float(best["sanctioned_drawdown_inr"]) <= float(m["max_single_disbursal_inr"]) and float(best["optimal_flex_sweep_pct"]) <= float(m["max_flex_edi_sweep_pct"]))
@@ -278,6 +278,7 @@ class ScopedTreasuryAutopilot:
             outcome = {
                 "decision": abort_code,
                 "executed_autonomously": False,
+                "financial_execution_performed": False,
                 "reason": abort_reason,
                 "mandate_id": m["mandate_id"],
                 "gates": gates,
@@ -289,8 +290,12 @@ class ScopedTreasuryAutopilot:
             loan_id = f"AUTO-{uuid.uuid4().hex[:7].upper()}"
             disbursal = {
                 "loan_id": loan_id,
-                "status": "DISBURSED_DIRECT_TO_SUPPLIER",
-                "execution_mode": "AUTONOMOUS_SCOPED_MANDATE",
+                "status": "SANDBOX_PAYMENT_INSTRUCTION_CREATED",
+                "execution_mode": "SANDBOX_DECISION_SIMULATION",
+                "execution_environment": "SANDBOX_ONLY",
+                "real_funds_moved": False,
+                "partner_adapter": "SandboxFundingRail",
+                "next_step": "A regulated lender must approve and execute through its contracted payment rail.",
                 "mandate_id": m["mandate_id"],
                 "disbursed_utc": datetime.now(timezone.utc).isoformat(),
                 "merchant_id": mid,
@@ -303,7 +308,7 @@ class ScopedTreasuryAutopilot:
                 **best,
             }
             audit = ledger.append(
-                "AUTOPILOT_AUTONOMOUS_DISBURSAL",
+                "SANDBOX_PAYMENT_INSTRUCTION_PREPARED",
                 mid,
                 {"loan_id": loan_id, "lender": best["lender_re_name"], "drawdown_inr": best["sanctioned_drawdown_inr"], "net_profit_inr": net_profit},
             )
@@ -312,9 +317,12 @@ class ScopedTreasuryAutopilot:
             kfs_pdf_cache[loan_id] = kfs_pdf
             dlg_tracker.record_disbursal(disbursal)
             outcome = {
-                "decision": "EXECUTED_AUTONOMOUS_DIRECT_SUPPLIER_PAY",
-                "executed_autonomously": True,
-                "reason": f"Captured +Rs.{net_profit:,.2f} net profit via {best['lender_re_name']} direct-to-supplier disbursal.",
+                "decision": "SANDBOX_PAYMENT_INSTRUCTION_PREPARED",
+                "executed_autonomously": False,
+                "financial_execution_performed": False,
+                "sandbox_decision_passed": True,
+                "real_funds_moved": False,
+                "reason": f"Sandbox decision passed with +Rs.{net_profit:,.2f} modeled net benefit. No real loan approval or supplier transfer occurred.",
                 "mandate_id": m["mandate_id"],
                 "loan_id": loan_id,
                 "kfs_pdf_url": f"/api/v1/galla/kfs/{loan_id}.pdf",

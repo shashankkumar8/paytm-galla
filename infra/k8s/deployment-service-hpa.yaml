@@ -16,14 +16,96 @@ spec:
     spec:
       containers:
         - name: galla-api
-          image: ghcr.io/shashankkumar8/paytm-galla-api:latest
+          image: ghcr.io/shashankkumar8/paytm-galla-api:6.1.0
+          imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 8000
+          envFrom:
+            - configMapRef:
+                name: galla-runtime-config
           env:
             - name: GALLA_NODE_ID
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.name
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: galla-runtime-secrets
+                  key: DATABASE_URL
+            - name: READ_REPLICA_URL
+              valueFrom:
+                secretKeyRef:
+                  name: galla-runtime-secrets
+                  key: READ_REPLICA_URL
+            - name: REDIS_URL
+              valueFrom:
+                secretKeyRef:
+                  name: galla-runtime-secrets
+                  key: REDIS_URL
+            - name: GALLA_SIGNING_KEY_PEM
+              valueFrom:
+                secretKeyRef:
+                  name: galla-runtime-secrets
+                  key: GALLA_SIGNING_KEY_PEM
+            - name: META_APP_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: galla-runtime-secrets
+                  key: META_APP_SECRET
+            - name: META_VERIFY_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: galla-runtime-secrets
+                  key: META_VERIFY_TOKEN
+            - name: QSTASH_CURRENT_SIGNING_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: galla-runtime-secrets
+                  key: QSTASH_CURRENT_SIGNING_KEY
+            - name: QSTASH_NEXT_SIGNING_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: galla-runtime-secrets
+                  key: QSTASH_NEXT_SIGNING_KEY
+            - name: QSTASH_CALLBACK_URL
+              valueFrom:
+                secretKeyRef:
+                  name: galla-runtime-secrets
+                  key: QSTASH_CALLBACK_URL
+            - name: QSTASH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: galla-runtime-secrets
+                  key: QSTASH_TOKEN
+            - name: QSTASH_DESTINATION_URL
+              valueFrom:
+                secretKeyRef:
+                  name: galla-runtime-secrets
+                  key: QSTASH_DESTINATION_URL
+            - name: GALLA_INTERNAL_API_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: galla-runtime-secrets
+                  key: GALLA_INTERNAL_API_TOKEN
+            - name: GALLA_CRON_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: galla-runtime-secrets
+                  key: GALLA_CRON_TOKEN
+            - name: META_WA_ACCESS_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: galla-runtime-secrets
+                  key: META_WA_ACCESS_TOKEN
+            - name: META_WA_PHONE_NUMBER_ID
+              valueFrom:
+                secretKeyRef:
+                  name: galla-runtime-secrets
+                  key: META_WA_PHONE_NUMBER_ID
+          volumeMounts:
+            - name: galla-local-state
+              mountPath: /var/lib/galla
           resources:
             requests:
               cpu: "250m"
@@ -35,16 +117,18 @@ spec:
             httpGet:
               path: /api/v1/health
               port: 8000
-            initialDelaySeconds: 5
+            initialDelaySeconds: 10
             periodSeconds: 10
           livenessProbe:
             httpGet:
               path: /api/v1/health
               port: 8000
-            initialDelaySeconds: 15
+            initialDelaySeconds: 20
             periodSeconds: 20
+      volumes:
+        - name: galla-local-state
+          emptyDir: {}
 ---
-# Kubernetes DNS Service Discovery (paytm-galla-api.default.svc.cluster.local)
 apiVersion: v1
 kind: Service
 metadata:
@@ -76,19 +160,3 @@ spec:
         target:
           type: Utilization
           averageUtilization: 65
----
-apiVersion: batch/v1
-kind: CronJob
-metadata:
-  name: rbi-para23-monthly-dlg-disclosure
-spec:
-  schedule: "0 9 5 * *"
-  jobTemplate:
-    spec:
-      template:
-        spec:
-          restartPolicy: OnFailure
-          containers:
-            - name: dlg-publisher
-              image: curlimages/curl:8.10.1
-              args: ["-fsS", "-X", "POST", "http://paytm-galla-api/api/v1/sys/cron/trigger/CRON_MONTHLY_RBI_PARA23_DLG"]

@@ -2,9 +2,80 @@
 @tailwind components;
 @tailwind utilities;
 
-body {
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+:root { font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #152b49; background: #f4f7fb; font-synthesis: none; text-rendering: optimizeLegibility; }
+* { box-sizing: border-box; }
+html { min-width: 320px; background: #f4f7fb; }
+body { margin: 0; min-width: 320px; min-height: 100vh; }
+button, input, select, textarea { font: inherit; }
+button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 3px solid rgba(14,165,233,.25); outline-offset: 2px; }
+
+.g-sidebar { position: fixed; inset: 0 auto 0 0; z-index: 50; display: flex; width: 248px; flex-direction: column; background: #071d3d; color: #fff; box-shadow: 8px 0 32px rgba(11,31,61,.06); }
+.g-main { margin-left: 248px; min-width: 0; }
+.g-brand { display:flex; align-items:center; gap:11px; }
+.g-brand-mark { display:flex; height:39px; width:39px; align-items:center; justify-content:center; border-radius:13px; background:linear-gradient(145deg,#b9f5e9,#65d9d0); color:#062b58; font-size:23px; font-weight:950; letter-spacing:-.08em; box-shadow:0 8px 18px rgba(89,219,203,.15); }
+.g-brand b { display:block; color:#fff; font-size:21px; font-weight:900; letter-spacing:-.06em; line-height:1; }
+.g-brand small { display:block; margin-top:5px; color:#8296b4; font-size:8px; font-weight:800; letter-spacing:.17em; }
+.g-workspace-pill { display:flex; align-items:center; gap:8px; border:1px solid rgba(255,255,255,.08); border-radius:10px; background:rgba(255,255,255,.045); padding:10px 11px; color:#b5c3d7; font-size:9px; font-weight:800; letter-spacing:.1em; }
+.g-status-dot { width:6px; height:6px; border-radius:50%; background:#61d7b3; box-shadow:0 0 0 4px rgba(97,215,179,.1); }
+.g-nav-item { display:flex; width:100%; align-items:center; gap:12px; border-radius:10px; padding:11px 12px; color:#91a2bc; text-align:left; font-size:12px; font-weight:650; transition:background .15s,color .15s; }
+.g-nav-item:hover { background:rgba(255,255,255,.06); color:#fff; }
+.g-nav-active { background:linear-gradient(90deg,rgba(84,222,209,.16),rgba(84,222,209,.06)); color:#c5fff3; box-shadow:inset 2px 0 #74e5d6; }
+.g-sidebar-note { border:1px solid rgba(159,193,231,.13); border-radius:13px; background:rgba(255,255,255,.045); padding:13px; }
+.g-sidebar-note p { margin-top:8px; color:#91a2bc; font-size:10px; line-height:1.6; }
+.g-topbar { position:sticky; top:0; z-index:30; display:flex; min-height:72px; align-items:center; justify-content:space-between; gap:16px; border-bottom:1px solid #e7edf4; background:rgba(255,255,255,.92); padding:0 28px; backdrop-filter:blur(16px); }
+.g-merchant-select { max-width:245px; border:1px solid #e2e8f0; border-radius:11px; background:#fff; padding:9px 30px 9px 11px; color:#183555; font-size:11px; font-weight:750; outline:none; }
+.g-avatar { display:flex; height:34px; width:34px; align-items:center; justify-content:center; border:2px solid #fff; border-radius:50%; background:linear-gradient(145deg,#d9f8f4,#acdce9); color:#0d4268; font-size:12px; font-weight:900; box-shadow:0 0 0 1px #d9e3ed; }
+.g-card { border:1px solid #e6edf4; border-radius:17px; background:#fff; box-shadow:0 4px 18px rgba(20,48,82,.025); }
+.g-hero-grid { display:grid; grid-template-columns:minmax(0,1.55fr) minmax(260px,.75fr); gap:13px; }
+.g-hero-main { position:relative; display:flex; min-height:274px; overflow:hidden; align-items:center; border-radius:19px; background:radial-gradient(circle at 85% 18%,rgba(24,137,177,.35),transparent 28%),linear-gradient(120deg,#08254c 0%,#0b3769 58%,#0c4d70 100%); padding:28px 30px; box-shadow:0 12px 28px rgba(5,38,81,.13); }
+.g-hero-kicker { display:inline-flex; align-items:center; gap:7px; border:1px solid rgba(190,255,241,.2); border-radius:999px; background:rgba(255,255,255,.075); padding:6px 10px; color:#c6fcf0; font-size:9px; font-weight:850; letter-spacing:.11em; }
+.g-hero-side { border:1px solid #e6edf4; border-radius:19px; background:#fff; padding:21px; box-shadow:0 4px 18px rgba(20,48,82,.025); }
+.g-hero-orbit { position:absolute; right:30px; top:50%; width:200px; height:200px; transform:translateY(-50%); opacity:.9; }
+.g-orbit-ring { position:absolute; inset:0; border:1px solid rgba(164,240,232,.23); border-radius:50%; }
+.g-orbit-one { transform:scale(.77); }
+.g-orbit-two { transform:scale(1.12); border-style:dashed; opacity:.7; }
+.g-orbit-core { position:absolute; left:50%; top:50%; display:flex; width:82px; height:82px; transform:translate(-50%,-50%); flex-direction:column; align-items:center; justify-content:center; border:1px solid rgba(192,255,245,.35); border-radius:26px; background:linear-gradient(145deg,rgba(176,252,239,.22),rgba(75,190,210,.1)); box-shadow:0 0 55px rgba(74,224,205,.18),inset 0 0 20px rgba(255,255,255,.08); color:#c7fff5; }
+.g-orbit-core span { font-size:27px; font-weight:800; line-height:1; }
+.g-orbit-core small { margin-top:3px; font-size:7px; font-weight:900; letter-spacing:.2em; }
+.g-step-dot { display:flex; height:19px; width:19px; flex-shrink:0; align-items:center; justify-content:center; border:1px solid #d9e2ed; border-radius:50%; color:#9aa9bb; font-size:9px; font-weight:800; }
+.g-step-done { border-color:#b6eadb; background:#e8f9f2; color:#0d9870; }
+.g-step-next { border-color:#bae6fd; background:#effaff; color:#1380b5; }
+.g-workflow-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; }
+.g-workflow-step { min-height:150px; border:1px solid #e9eef4; border-radius:13px; padding:12px; }
+.g-step-number { color:#a5b2c2; font-size:10px; font-weight:900; letter-spacing:.08em; }
+.g-workflow-icon { display:flex; height:30px; width:30px; align-items:center; justify-content:center; border-radius:9px; background:#eff7fc; color:#126995; }
+.g-attention-row { display:flex; align-items:center; gap:11px; border-bottom:1px solid #eff2f6; padding:12px 0; }
+.g-attention-row:last-child { border-bottom:0; }
+.g-attention-icon { display:flex; height:35px; width:35px; flex-shrink:0; align-items:center; justify-content:center; border-radius:11px; }
+.g-mini-label { color:#8a98aa; font-size:9px; font-weight:800; letter-spacing:.1em; text-transform:uppercase; }
+.g-mini-value { margin-top:5px; color:#1a3659; font-size:13px; font-weight:850; }
+.g-dropzone { display:flex; min-height:165px; cursor:pointer; flex-direction:column; align-items:center; justify-content:center; gap:8px; border:1.5px dashed #cbd7e4; border-radius:14px; background:linear-gradient(180deg,#fbfdff,#f7faff); text-align:center; transition:border .15s,background .15s; }
+.g-dropzone:hover { border-color:#3ca9cf; background:#f2fbff; }
+.g-upload-icon { display:flex; height:43px; width:43px; align-items:center; justify-content:center; border-radius:13px; background:#e9f7fd; color:#14759d; }
+.g-table { width:100%; border-collapse:collapse; font-size:11px; }
+.g-table th { background:#f8fafc; padding:10px 12px; color:#7c8a9b; text-align:left; font-size:9px; font-weight:850; letter-spacing:.1em; text-transform:uppercase; }
+.g-table td { border-top:1px solid #edf1f5; padding:12px; color:#64748b; }
+.g-offer-row { border:1px solid #e7edf4; border-radius:12px; padding:12px; transition:border .15s,background .15s; }
+.g-offer-row:hover { border-color:#b8d9ec; background:#fafdff; }
+.g-offer-selected { border-color:#4caed2; background:#f1faff; box-shadow:0 0 0 2px rgba(76,174,210,.1); }
+.g-modal-backdrop { position:fixed; inset:0; z-index:80; display:flex; align-items:center; justify-content:center; background:rgba(7,24,48,.52); padding:18px; backdrop-filter:blur(5px); }
+.g-modal { width:min(520px,100%); border:1px solid #e6edf4; border-radius:19px; background:#fff; padding:22px; box-shadow:0 24px 70px rgba(4,22,47,.25); }
+
+@media (max-width: 1023px) {
+  .g-sidebar { transform:translateX(-102%); transition:transform .22s ease; }
+  .g-sidebar-open { transform:translateX(0); }
+  .g-main { margin-left:0; }
 }
-.font-mono {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+@media (max-width: 900px) {
+  .g-hero-grid { grid-template-columns:1fr; }
+  .g-hero-side { display:grid; grid-template-columns:1fr 1fr; column-gap:20px; }
+  .g-hero-side > div:last-child { grid-column:1 / -1; }
+}
+@media (max-width: 640px) {
+  .g-topbar { min-height:64px; padding:0 12px; }
+  .g-merchant-select { max-width:145px; font-size:10px; }
+  .g-hero-main { min-height:310px; padding:22px 20px; }
+  .g-hero-orbit { right:-60px; top:78%; transform:translateY(-50%) scale(.72); opacity:.35; }
+  .g-workflow-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .g-hero-side { display:block; }
 }

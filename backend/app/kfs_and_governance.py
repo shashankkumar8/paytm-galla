@@ -1,9 +1,9 @@
 """
-RBI Digital Lending Directions 2025 Governance & Cryptographic Trust Layer:
-  1. Persistent SQLite WAL SHA-256 Hash Chain + Binary SHA-256 Merkle Tree (O(log N) browser Web Crypto proofs)
-  2. Asymmetric Ed25519 Signed RBI Standardized Key Facts Statement (KFS) Binary PDF (DOR.STR.REC.13 + RBI/2025-26/36)
-  3. Live RBI Para 23 "Frozen DLG Set" Ledger (5% cap, 120-day invocation SLA, monthly disclosure JSON)
-  4. DPDP Act / RBI DLD Tech & Data Consent + Erasure Vault (India Data Localization)
+Prototype governance and cryptographic evidence layer:
+  1. SQLite WAL hash-chain and Merkle proof demonstration.
+  2. Ed25519-signed illustrative KFS data preview, not a lender-issued statutory KFS.
+  3. Simulated DLG tracker and monthly disclosure example.
+  4. Consent and optional-document erasure demonstration; not a full DPDP compliance system.
 """
 from __future__ import annotations
 
@@ -255,9 +255,8 @@ class GallaAuditMerkleLedger:
 
 class FrozenDLGPortfolioTracker:
     """
-    RBI Digital Lending Directions 2025 Para 23 Frozen DLG Set Tracker:
-    Tracks disbursed book, active 5% DLG cover ceiling, 120-day invocation SLA,
-    and live direct-to-supplier disbursals + cooling-off exits.
+    Synthetic DLG portfolio arithmetic for UI demonstration only. It is not connected
+    to a regulated entity's DLG book, CIMS/DLA registration or monthly disclosures.
     """
 
     def __init__(self) -> None:
@@ -266,9 +265,9 @@ class FrozenDLGPortfolioTracker:
 
     def reset(self) -> None:
         with self._lock:
-            self.dlg_set_id = "DLG-SET-FY27-Q3-NCR-01"
-            self.earmarked_pool_inr = 40_00_00_000.0  # Rs. 40 Cr earmarked frozen set
-            self.baseline_disbursed_inr = 12_40_00_000.0  # Rs. 12.40 Cr already disbursed
+            self.dlg_set_id = "DEMO-PORTFOLIO-SCENARIO-01"
+            self.earmarked_pool_inr = 40_00_00_000.0  # synthetic scenario input: Rs. 40 Cr
+            self.baseline_disbursed_inr = 12_40_00_000.0  # synthetic scenario input: Rs. 12.40 Cr
             self.active_disbursals: dict[str, dict[str, Any]] = {}
 
     def record_disbursal(self, disbursal: dict[str, Any]) -> dict[str, Any]:
@@ -287,32 +286,33 @@ class FrozenDLGPortfolioTracker:
 
     def snapshot(self, portfolio_expected_loss_pct: float) -> dict[str, Any]:
         with self._lock:
-            live_active = sum(
+            sample_active = sum(
                 float(d["sanctioned_drawdown_inr"])
                 for d in self.active_disbursals.values()
                 if d.get("status") == "DISBURSED_DIRECT_TO_SUPPLIER"
             )
-            total_disbursed = self.baseline_disbursed_inr + live_active
+            total_disbursed = self.baseline_disbursed_inr + sample_active
             max_dlg_cover_5pct = round(total_disbursed * 0.05, 2)
             projected_loss_inr = round(total_disbursed * (portfolio_expected_loss_pct / 100.0), 2)
             return {
                 "dlg_set_id": self.dlg_set_id,
-                "rbi_circular_ref": "RBI/2025-26/36 (Digital Lending Directions, 2025 - Para 23 & Para 26)",
+                "simulation_only": True,
+                "portfolio_scope": "SYNTHETIC_DEMO_DATA",
+                "live_re_portfolio_connected": False,
+                "policy_reference_note": "Illustrative arithmetic only; RE policy and regulatory reporting have not been implemented or certified.",
                 "earmarked_frozen_pool_inr": self.earmarked_pool_inr,
                 "total_disbursed_inr": round(total_disbursed, 2),
-                "max_permitted_dlg_cover_5pct_inr": max_dlg_cover_5pct,
+                "scenario_max_cover_assumption_5pct_inr": max_dlg_cover_5pct,
                 "projected_expected_loss_inr": projected_loss_inr,
                 "portfolio_expected_loss_pct": round(portfolio_expected_loss_pct, 2),
-                "dlg_headroom_inr": round(max(0.0, max_dlg_cover_5pct - projected_loss_inr), 2),
-                "invocation_sla_max_overdue_days": 120,
-                "monthly_website_disclosure_sla_working_days": 7,
-                "cims_dla_registered": True,
+                "scenario_cover_minus_expected_loss_inr": round(max_dlg_cover_5pct - projected_loss_inr, 2),
+                "cims_dla_registered": False,
                 "recent_disbursals": list(self.active_disbursals.values())[::-1][:10],
             }
 
 
 class GallaDPDPConsentVault:
-    """Explicit DPDP Act & RBI DLD 2025 Tech/Data Consent & Erasure Vault (India Data Localization)."""
+    """In-memory consent UX simulation; no real source-file storage or erasure is wired."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -323,37 +323,39 @@ class GallaDPDPConsentVault:
             now = datetime.now(timezone.utc).isoformat()
             self.consents = {
                 "soundbox_settlement_underwriting": {
-                    "label": "Use Paytm Soundbox/EDC Settlement History for Cash-Flow Underwriting",
-                    "granted": True,
+                    "label": "Use merchant-authorized settlement history for cash-flow underwriting",
+                    "granted": False,
                     "receipt_id": f"DPDP-{uuid.uuid4().hex[:8].upper()}",
                     "updated_utc": now,
                 },
                 "gst_invoice_pdf_extraction": {
                     "label": "Parse Uploaded Wholesale GST Invoice PDFs for Cash-Cliff Detection",
-                    "granted": True,
+                    "granted": False,
                     "receipt_id": f"DPDP-{uuid.uuid4().hex[:8].upper()}",
                     "updated_utc": now,
                 },
                 "multi_lender_kfs_matching": {
-                    "label": "Share Pseudonymized Cash-Flow Risk Tier With Matched Partner REs (Para 6)",
-                    "granted": True,
+                    "label": "Share pseudonymized cash-flow risk tier with a contracted RE (subject to approval)",
+                    "granted": False,
                     "receipt_id": f"DPDP-{uuid.uuid4().hex[:8].upper()}",
                     "updated_utc": now,
                 },
             }
-            self.cached_optional_pdfs = 3
+            self.simulated_ephemeral_fixture_items = 3
             self.last_erasure_utc: str | None = None
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
             return {
-                "data_localization_region": "India (Mumbai/Hyderabad In-Country Storage)",
+                "data_localization_region": "NOT_CONFIGURED_LOCAL_DEMO",
                 "consents": json.loads(json.dumps(self.consents)),
                 "storage_tiers": {
-                    "raw_uploaded_invoice_pdfs": "ERASED" if self.cached_optional_pdfs == 0 else f"{self.cached_optional_pdfs}_EPHEMERAL_SESSION_FILES",
-                    "statutory_kfs_and_dlg_audit_hashes": "RETAINED_PSEUDONYMIZED_UNDER_RBI_DLD_2025",
+                    "raw_upload_storage": "NO_PERSISTENT_RAW_UPLOAD_STORE_CONFIGURED",
+                    "simulated_ephemeral_fixture_items": self.simulated_ephemeral_fixture_items,
+                    "statutory_records": "NO_STATUTORY_RECORDS_CREATED_BY_THIS_DEMO",
                 },
-                "last_erasure_utc": self.last_erasure_utc,
+                "last_erasure_preview_utc": self.last_erasure_utc,
+                "operation_scope": "IN_MEMORY_SIMULATION_ONLY",
             }
 
     def update(self, scope: str, granted: bool) -> dict[str, Any]:
@@ -365,15 +367,18 @@ class GallaDPDPConsentVault:
             self.consents[scope]["updated_utc"] = datetime.now(timezone.utc).isoformat()
         return self.snapshot()
 
-    def erase_optional_pdfs(self) -> dict[str, Any]:
+    def preview_optional_fixture_erasure(self) -> dict[str, Any]:
+        """Clear only the demo fixture counter; no uploaded files exist in this vault."""
         with self._lock:
-            self.cached_optional_pdfs = 0
+            self.simulated_ephemeral_fixture_items = 0
             self.last_erasure_utc = datetime.now(timezone.utc).isoformat()
-        return self.snapshot()
+        result = self.snapshot()
+        result["operation_status"] = "SIMULATION_ONLY_NO_FILES_DELETED"
+        return result
 
 
 def render_signed_kfs_pdf(disbursal: dict[str, Any], signed_bundle: dict[str, Any], merkle_root: str) -> bytes:
-    """Generate a real downloadable RBI Standardized Key Facts Statement (KFS) Binary PDF."""
+    """Generate an illustrative, Ed25519-signed KFS data preview, not a lender-issued KFS."""
     buf = io.BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=14 * mm, rightMargin=14 * mm, topMargin=13 * mm, bottomMargin=13 * mm)
     styles = getSampleStyleSheet()
@@ -387,25 +392,25 @@ def render_signed_kfs_pdf(disbursal: dict[str, Any], signed_bundle: dict[str, An
     mono = ParagraphStyle("Mono", parent=styles["Code"], fontSize=7.2, leading=9.8, textColor=colors.HexColor("#102A43"))
 
     story: list[Any] = [
-        Paragraph("KEY FACTS STATEMENT (KFS) - RBI DIGITAL LENDING DIRECTIONS, 2025", h1),
-        Paragraph("Circular Ref: RBI/2025-26/36 &amp; DOR.STR.REC.13/13.03.00/2024-25 | LSP: Paytm Galla (CIMS Registered DLA)", body),
+        Paragraph("ILLUSTRATIVE KFS DATA PREVIEW - NOT A LENDER-ISSUED KFS", h1),
+        Paragraph("Prototype disclosure layout only. No regulated entity has approved this credit, verified these terms, or issued this document.", body),
         Spacer(1, 6),
     ]
 
     rows = [
-        ["KFS Statutory Parameter", "Disclosed Value"],
-        ["Loan Reference ID / Date (UTC)", f"{disbursal['loan_id']} | {disbursal['disbursed_utc'][:19]}Z"],
-        ["Regulated Entity (Lender RE)", str(disbursal["lender_re_name"])],
+        ["Illustrative Disclosure Field", "Sample Scenario Value"],
+        ["Sandbox Reference ID / Date (UTC)", f"{disbursal['loan_id']} | {str(disbursal.get('disbursed_utc') or disbursal.get('created_utc') or datetime.now(timezone.utc).isoformat())[:19]}Z"],
+        ["Sample Lender Label (Not a Contracted RE)", str(disbursal["lender_re_name"])],
         ["Borrower Storefront", f"{disbursal['merchant_name']} ({disbursal['merchant_id']})"],
-        ["End-Use Beneficiary (Direct Disbursal)", f"{disbursal['supplier_name']} | GSTIN: {disbursal['supplier_gstin']}"],
-        ["Supplier Bank Account (No LSP Pool)", str(disbursal["supplier_bank_beneficiary"])],
-        ["Sanctioned Drawdown Amount", f"INR {disbursal['sanctioned_drawdown_inr']:,.2f}"],
-        ["Tenor / Flex-EDI Auto-Sweep", f"{disbursal['tenor_days']} days | {disbursal['optimal_flex_sweep_pct']}% of daily Paytm sales (0% Slow-Day Shield)"],
+        ["Proposed End-Use Beneficiary (Not Verified)", f"{disbursal['supplier_name']} | GSTIN: {disbursal['supplier_gstin']}"],
+        ["Supplier Bank Detail (Unverified Sample Input)", str(disbursal["supplier_bank_beneficiary"])],
+        ["Illustrative Drawdown Amount (Not Sanctioned)", f"INR {disbursal['sanctioned_drawdown_inr']:,.2f}"],
+        ["Sample Tenor / Sweep Assumption", f"{disbursal['tenor_days']} days | {disbursal['optimal_flex_sweep_pct']}% of hypothetical daily collections (0% slow-day scenario)"],
         ["Interest Rate (p.a.) / Processing Fee", f"{disbursal['interest_rate_pa_pct']}% p.a. | INR {disbursal['processing_fee_inr']:,.2f}"],
-        ["Total Interest / All-In KFS APR", f"INR {disbursal['interest_cost_inr']:,.2f} | {disbursal['kfs_all_in_apr_pct']}% APR"],
+        ["Illustrative Interest / Annualized Cost", f"INR {disbursal['interest_cost_inr']:,.2f} | {disbursal['kfs_all_in_apr_pct']}% sample APR"],
         ["Early-Pay Cash Discount / Net Profit", f"INR {disbursal['early_discount_savings_inr']:,.2f} / Net: INR {disbursal['net_merchant_profit_inr']:,.2f}"],
-        ["Mandatory Penalty-Free Cooling-Off", f"{disbursal['cooling_off_period_days']} days (exit with principal + pro-rata APR, Rs.0 penalty)"],
-        ["Grievance / RBI Ombudsman SLA", "Direct in-app escalation; RBI CMS / Ombudsman after 30 days"],
+        ["Illustrative Cooling-Off Assumption", f"{disbursal['cooling_off_period_days']} days; final duration, fee treatment and exit terms must be set by the regulated lender"],
+        ["Grievance Redressal", "Not configured. The contracted regulated entity must supply its verified grievance contacts and applicable escalation process."],
     ]
     tbl = Table(rows, colWidths=[66 * mm, 114 * mm])
     tbl.setStyle(TableStyle([
@@ -429,7 +434,7 @@ def render_signed_kfs_pdf(disbursal: dict[str, Any], signed_bundle: dict[str, An
     qr_bytes = _qr_png_bytes(f"GALLA-KFS|{disbursal['loan_id']}|SHA256:{signed_bundle['payload_sha256'][:20]}|MERKLE:{merkle_root[:20]}")
     story.append(RLImage(io.BytesIO(qr_bytes), width=28 * mm, height=28 * mm))
     story.append(Spacer(1, 4))
-    story.append(Paragraph("<b>Direct Fund Flow Declaration:</b> Funds move directly from the Regulated Entity to the verified wholesale supplier under RBI Digital Lending Directions 2025. Zero funds pass through any LSP pool account.", body))
+    story.append(Paragraph("<b>Sandbox status:</b> No loan has been sanctioned and no funds have moved. The Ed25519 signature authenticates this prototype's generated payload only; it is not a regulated lender's signature. A contracted regulated entity must independently verify the borrower and beneficiary, approve the facility, issue the statutory KFS, set the applicable cooling-off policy, and execute any permitted disbursal directly to the verified end beneficiary. This preview is not a credit offer or evidence of Paytm, bank, lender or RBIH integration.", body))
 
     doc.build(story)
     return buf.getvalue()

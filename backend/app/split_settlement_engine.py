@@ -1,11 +1,7 @@
-"""
-Paytm Production Adoption Rails:
-  1. Paytm Split-Settlement + Slow-Day Flex-EDI Router (business.paytm.com/settlement)
-     Runs 100% on Paytm's Multi-Bank Partner Rails (@pthdfc, @ptaxis, @ptsbi, @ptyes; zero PPBL).
-  2. NPCI Credit Line on UPI Purpose-Tagging & MCC Validator (Sept 18, 2026 Consolidated Circular Sec 26.8).
-  3. RBIH Unified Lending Interface (ULI) Standardized Origination Adapter (138 live lenders, 60% lower cost).
-  4. "Collect-Before-Credit" B2B Recovery Engine: recovers overdue recurring B2B buyer payments via
-     verified UPI payment link BEFORE drawing a single rupee of credit!
+"""Merchant working-capital policy simulations and future integration contracts.
+
+All settlement, lender, UPI and ULI outputs in this module are proposals or dry-run
+calculations. No Paytm, NPCI, bank, lender or RBIH endpoint is called here.
 """
 from __future__ import annotations
 
@@ -36,8 +32,8 @@ def validate_npci_credit_line_purpose(
     supplier_gstin_valid: bool = True,
 ) -> dict[str, Any]:
     """
-    Enforce NPCI Credit Line on UPI Purpose-Tagging Mandate (Sept 18, 2026 Consolidated Circular):
-    Ensures business credit lines settle strictly to purpose-matched wholesale MCCs & verified GSTINs.
+    Apply the demo lender's configurable end-use policy to a proposed supplier payment.
+    This is an internal control example, not a claim that NPCI publishes this MCC allowlist.
     """
     mcc = (supplier_mcc or "").strip()
     mcc_ok = mcc in APPROVED_WHOLESALE_B2B_MCCS
@@ -47,8 +43,9 @@ def validate_npci_credit_line_purpose(
         "supplier_mcc": mcc,
         "mcc_description": APPROVED_WHOLESALE_B2B_MCCS.get(mcc, "UNAPPROVED_NON_INVENTORY_MCC"),
         "purpose_tag_compliant": allowed,
-        "npci_circular_ref": "NPCI UPI Consolidated Circular (18 Sep 2026, Sec 26.8) + Purpose Tagging Directive",
-        "rejection_reason": None if allowed else "Blocked: supplier MCC or GSTIN violates sanctioned working-capital end-use purpose.",
+        "policy_source": "DEMO_LENDER_END_USE_POLICY",
+        "regulatory_note": "Issuer, scheme and RBI restrictions must be configured by the regulated lender; this demo MCC list is not an NPCI-wide rule.",
+        "rejection_reason": None if allowed else "Blocked: supplier MCC or GSTIN violates the configured working-capital end-use policy.",
     }
 
 
@@ -59,14 +56,13 @@ def route_paytm_split_settlement(
     active_loan_outstanding_inr: float,
     flex_sweep_pct: float = 8.0,
     partner_bank: str = "HDFC",
-    lender_re_name: str = "HDFC Bank MSME Line (RE)",
+    lender_re_name: str = "Sample Partner RE C (Synthetic Offer)",
 ) -> dict[str, Any]:
     """
-    Plugs directly into Paytm's existing Split Settlements & 24x7 Instant Settlement rails:
-      - Normal day (>= 45% of P10 weekday floor): splits incoming QR collections atomically into
-        (Partner RE Loan Collection Account = flex_sweep_pct) + (Merchant Bank Account = remainder).
-      - Slow / Rainy / Bandh day (< 45% of P10 floor): Slow-Day Shield routes 100% to Merchant Bank
-        and 0% to Lender RE with ZERO bounce penalty!
+    Simulates a proposed split-settlement policy using sample bank/rail labels.
+    It does not connect to Paytm, a bank, a lender collection account or settlement rails.
+    A partner contract must define eligibility, authorization, settlement cut-offs, reversals
+    and fees before any real allocation can be implemented.
     """
     rail = MULTI_BANK_SETTLEMENT_RAILS.get(partner_bank.upper(), "@pthdfc")
     shield_cutoff = round(0.45 * weekday_floor_p10_inr, 2)
@@ -81,8 +77,10 @@ def route_paytm_split_settlement(
     remaining_after = round(max(0.0, active_loan_outstanding_inr - lender_split), 2)
 
     return {
-        "settlement_rail": f"Paytm Multi-Bank Split Settlement ({partner_bank.upper()} / {rail})",
-        "ppbl_dependency": False,
+        "settlement_rail": f"SIMULATED_ROUTE_LABEL ({partner_bank.upper()} / {rail})",
+        "simulation_only": True,
+        "live_paytm_rail_connected": False,
+        "ppbl_dependency": None,
         "daily_customer_inflow_inr": round(daily_customer_inflow_inr, 2),
         "slow_day_shield_cutoff_inr": shield_cutoff,
         "slow_day_shield_triggered": shield_active,
@@ -111,29 +109,37 @@ def build_uli_origination_packet(
     drawdown_inr: float,
 ) -> dict[str, Any]:
     """
-    Build a standardized RBIH Unified Lending Interface (ULI) consent & origination packet
-    aligned with ULI's live API gateway (138 live lenders, 147 services, 60% origination cost reduction).
+    Build a consent-scoped document package for a future ULI/lender adapter.
+    This function does not call RBIH ULI and makes no claim about lender counts or savings.
     """
     req_id = f"ULI-{uuid.uuid4().hex[:10].upper()}"
     return {
-        "uli_gateway_version": "RBIH-ULI-MSME-WC-2026",
+        "uli_gateway_version": "GALLA-ULI-ADAPTER-CONTRACT-v1",
+        "submission_mode": "DOCUMENT_PACKAGE_ONLY",
+        "live_rbi_uli_call": False,
+        "integration_status": "NOT_CONNECTED",
         "uli_request_id": req_id,
         "generated_utc": datetime.now(timezone.utc).isoformat(),
-        "data_services_invoked": [
-            "GSTN_INVOICE_VERIFICATION_MOD36",
-            "PAYTM_SOUNDBOX_180D_SETTLEMENT_TELEMETRY",
-            "ACCOUNT_AGGREGATOR_CONSENT_OPTIONAL",
-            "UDYAM_MSME_REGISTRY_LOOKUP",
+        "planned_data_sources_subject_to_partner_access": [
+            "GSTIN / INVOICE VERIFICATION PROVIDER",
+            "MERCHANT-AUTHORIZED SETTLEMENT HISTORY",
+            "ACCOUNT AGGREGATOR DATA (ONLY WITH REQUIRED CONSENT AND APPROVAL)",
+            "UDYAM REGISTRY LOOKUP (IF CONTRACTED AND PERMITTED)",
         ],
+        "data_services_invoked": [],
         "borrower_pseudonym_hash": hashlib.sha256(str(merchant["merchant_id"]).encode()).hexdigest()[:16],
         "segment": merchant.get("segment", "KIRANA_WHOLESALE"),
         "predicted_pd": underwriting["predicted_pd"],
-        "verifiable_p2m_share": merchant.get("p2m_share", 0.72),
+        "sample_p2m_share": merchant.get("p2m_share", 0.72),
         "sanctioned_purpose": "WORKING_CAPITAL_INVENTORY",
         "beneficiary_gstin": invoice.get("supplier_gstin", ""),
         "requested_drawdown_inr": round(drawdown_inr, 2),
-        "estimated_origination_cost_saving_pct": 60,
-        "live_uli_lenders_available": 138,
+        "external_checks_completed": [],
+        "next_steps": [
+            "Obtain merchant consent for each data source.",
+            "Resolve the current ULI participant and API contract with RBIH.",
+            "Submit through a contracted regulated-entity integration in its approved sandbox.",
+        ],
     }
 
 
@@ -146,11 +152,7 @@ def build_collect_before_credit_action(
     days_overdue: int,
     working_capital_gap_inr: float,
 ) -> dict[str, Any]:
-    """
-    "Collect-Before-Credit" Trust-First Primitive:
-    Before borrowing a single rupee, generate a 1-tap verified Paytm UPI Payment Link / WhatsApp
-    nudge to recover overdue B2B buyer cash at 0% interest - shrinking required loan drawdown!
-    """
+    """Create an unverified UPI URI preview and a draft nudge; nothing is sent or collected."""
     safe_name = quote(merchant_name.split("(")[0].strip())
     note = quote(f"Overdue B2B invoice settlement ({days_overdue}d)")
     upi_link = f"upi://pay?pa={merchant_vpa}&pn={safe_name}&am={overdue_amount_inr:.2f}&cu=INR&tn={note}"
@@ -162,10 +164,11 @@ def build_collect_before_credit_action(
         "overdue_buyer": overdue_counterparty,
         "days_overdue": days_overdue,
         "recoverable_inflow_inr": round(overdue_amount_inr, 2),
-        "verified_upi_collect_link": upi_link,
+        "upi_payment_uri_preview": upi_link,
+        "payment_link_status": "URI_PREVIEW_NOT_VERIFIED_OR_SENT",
         "whatsapp_polite_nudge_hi": (
             f"Namaste {overdue_counterparty}, aapka regular bill Rs.{overdue_amount_inr:,.0f} "
-            f"{days_overdue} din se pending hai. Kripya is verified Paytm link par bhej dein: {upi_link}"
+            f"{days_overdue} din se pending hai. Kripya is payment URI preview ko verify karke payment karein: {upi_link}"
         ),
         "gap_before_recovery_inr": round(working_capital_gap_inr, 2),
         "gap_after_recovery_inr": reduced_gap,

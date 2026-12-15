@@ -2,7 +2,7 @@
 22 Real-World & Adversarial Automated Tests for Paytm Galla v3.0.
 Covers official Mod-36 GSTIN checksum, SHA-256 duplicate blocking, custom CSV cold-start,
 multi-invoice stacking, TCP 80% coverage, Calibrated GBDT ROC-AUC/KS/Brier/ECE,
-RBI DLD 2025 Para 6/23, cooling-off exit, binary Ed25519 KFS PDF, SQLite WAL 24-thread
+Policy-aware sandbox scenarios, cooling-off exit preview, Ed25519 disclosure PDF, SQLite WAL concurrency
 concurrency + Merkle tamper rejection, 500-req isolated benchmark (<15ms p95), and UI hygiene.
 """
 from __future__ import annotations
@@ -27,6 +27,7 @@ from app.kfs_and_governance import (
     verify_ed25519,
     verify_merkle_proof,
 )
+from app.treasury_autopilot import default_counterparty_streams
 from app.underwriting_optimizer import (
     calculate_cooling_off_exit_payoff,
     calculate_npci_2026_upi_mdr,
@@ -108,12 +109,13 @@ def test_07_healthy_merchant_no_false_cliff() -> None:
     assert res["safe_to_spend_today_inr"] == 90000.0
 
 
-def test_08_calibrated_gbdt_underwriter_roc_auc_ks_brier_ece_and_dlg() -> None:
+def test_08_calibrated_gbdt_underwriter_roc_auc_ks_brier_ece_and_synthetic_guardrail() -> None:
     assert U_METRICS["underwriting_roc_auc"] >= 0.84
     assert U_METRICS["ks_statistic"] >= 0.50
     assert U_METRICS["brier_score"] < 0.16
     assert U_METRICS["expected_calibration_error"] < 0.08
-    assert U_METRICS["dlg_compliant"] is True
+    assert U_METRICS["loss_guardrail_passed"] is True
+    assert U_METRICS["regulatory_dlg_compliance_assessed"] is False
     assert U_METRICS["portfolio_expected_loss_pct"] < 5.0
 
 
@@ -123,14 +125,14 @@ def test_09_exact_additive_feature_attributions() -> None:
     assert len(scored["exact_feature_attributions"]) == 7
 
 
-def test_10_rbi_para6_unbiased_multi_lender_kfs_sorted_by_apr() -> None:
+def test_10_synthetic_lender_offer_scenarios_sorted_by_apr() -> None:
     inv = parse_gst_invoice_pdf((FIXTURES / "01_metro_pharma_gst_invoice.pdf").read_bytes())
     healthy = META_DF.sort_values("true_pd").iloc[5].to_dict()
-    out = UNDERWRITER.generate_rbi_para6_multi_lender_offers(
+    out = UNDERWRITER.generate_illustrative_lender_offer_scenarios(
         healthy, requested_drawdown_inr=60000.0, tenor_days=14,
         early_discount_savings_inr=inv["early_payment_savings_inr"], direct_to_supplier_gstin=inv["supplier_gstin"],
     )
-    offers = out["rbi_para6_unbiased_marketplace_offers"]
+    offers = out["illustrative_lender_offer_scenarios"]
     assert len(offers) >= 2
     aprs = [o["kfs_all_in_apr_pct"] for o in offers]
     assert aprs == sorted(aprs)
@@ -163,17 +165,20 @@ def test_13_npci_2026_upi_mdr_exact_rules_and_300_cap() -> None:
     assert calculate_npci_2026_upi_mdr(95000.0) == 300.0
 
 
-def test_14_mdr_to_credit_arbitrage_proves_positive_roi() -> None:
+def test_14_synthetic_mdr_counterfactual_is_labelled_non_causal() -> None:
     mid = META_DF[META_DF["segment"] == "ELECTRONICS_DEALER"].sort_values("true_pd").iloc[5].to_dict()
     arb = compute_mdr_to_credit_arbitrage(UNDERWRITER, mid, monthly_large_p2m_gmv_inr=350000.0)
     assert arb["pd_if_transparent_p2m"] < arb["pd_if_dodging_mdr"]
     assert arb["unlocked_credit_limit_delta_inr"] > 40000.0
     assert arb["net_monthly_merchant_gain_inr"] > 0.0
+    assert arb["simulation_only"] is True
+    assert arb["causal_claim"] is False
 
 
-def test_15_macro_30pct_demand_shock_respects_rbi_5pct_dlg_cap() -> None:
+def test_15_macro_30pct_demand_shock_respects_synthetic_loss_guardrail() -> None:
     st = run_macro_stress_test(UNDERWRITER, META_DF, demand_shock_pct=-30.0, supplier_inflation_pct=15.0)
-    assert st["dlg_cap_respected"] is True
+    assert st["loss_guardrail_passed"] is True
+    assert st["regulatory_dlg_compliance_assessed"] is False
     assert st["optimized_expected_loss_pct"] < 5.0
     assert st["optimized_expected_loss_pct"] <= st["naive_static_el_pct"]
 
@@ -201,9 +206,9 @@ def test_17_ed25519_signed_binary_rbi_kfs_pdf_generation() -> None:
     priv = Ed25519PrivateKey.generate()
     disb = {
         "loan_id": "GAL-TEST0001", "disbursed_utc": "2026-12-15T16:00:00+00:00",
-        "lender_re_name": "HDFC Bank MSME Line (RE)", "merchant_id": "M0000", "merchant_name": "Sharma Medicos",
+        "lender_re_name": "Sample Partner RE C (Synthetic Offer)", "merchant_id": "M0000", "merchant_name": "Sharma Medicos",
         "supplier_name": "Metro Pharma Distributors", "supplier_gstin": "07AABCM4821K1ZH",
-        "supplier_bank_beneficiary": "HDFC0000240 / 50200088419201", "sanctioned_drawdown_inr": 64800.0,
+        "supplier_bank_beneficiary": "SAMPLE-BANK-CODE / DEMO-ACCOUNT-0001", "sanctioned_drawdown_inr": 64800.0,
         "tenor_days": 14, "optimal_flex_sweep_pct": 8.5, "interest_rate_pa_pct": 14.1,
         "processing_fee_inr": 226.8, "interest_cost_inr": 350.4, "kfs_all_in_apr_pct": 23.2,
         "early_discount_savings_inr": 3383.52, "net_merchant_profit_inr": 2806.32, "cooling_off_period_days": 3,
@@ -214,20 +219,26 @@ def test_17_ed25519_signed_binary_rbi_kfs_pdf_generation() -> None:
     assert pdf.startswith(b"%PDF") and len(pdf) > 3500
 
 
-def test_18_rbi_para23_frozen_dlg_tracker_and_signed_monthly_disclosure() -> None:
+def test_18_synthetic_portfolio_tracker_and_signed_scenario_preview() -> None:
     tracker = FrozenDLGPortfolioTracker()
     tracker.record_disbursal({"loan_id": "L1", "sanctioned_drawdown_inr": 100000.0, "status": "DISBURSED_DIRECT_TO_SUPPLIER"})
     snap = tracker.snapshot(portfolio_expected_loss_pct=3.41)
-    assert snap["invocation_sla_max_overdue_days"] == 120
-    assert snap["dlg_headroom_inr"] > 0.0
-    assert snap["cims_dla_registered"] is True
+    assert snap["simulation_only"] is True
+    assert snap["scenario_cover_minus_expected_loss_inr"] > 0.0
+    assert "scenario_max_cover_assumption_5pct_inr" in snap
+    assert snap["cims_dla_registered"] is False
+    assert snap["live_re_portfolio_connected"] is False
 
 
-def test_19_dpdp_consent_and_raw_pdf_erasure_retains_statutory_hashes() -> None:
+def test_19_dpdp_consent_starts_denied_and_fixture_erasure_is_simulated() -> None:
     vault = GallaDPDPConsentVault()
-    erased = vault.erase_optional_pdfs()
-    assert erased["storage_tiers"]["raw_uploaded_invoice_pdfs"] == "ERASED"
-    assert erased["storage_tiers"]["statutory_kfs_and_dlg_audit_hashes"] == "RETAINED_PSEUDONYMIZED_UNDER_RBI_DLD_2025"
+    before = vault.snapshot()
+    assert all(item["granted"] is False for item in before["consents"].values())
+    assert before["data_localization_region"] == "NOT_CONFIGURED_LOCAL_DEMO"
+    erased = vault.preview_optional_fixture_erasure()
+    assert erased["storage_tiers"]["simulated_ephemeral_fixture_items"] == 0
+    assert erased["operation_status"] == "SIMULATION_ONLY_NO_FILES_DELETED"
+    assert erased["storage_tiers"]["statutory_records"] == "NO_STATUTORY_RECORDS_CREATED_BY_THIS_DEMO"
 
 
 def test_20_isolated_500_request_benchmark_under_15ms_zero_pollution() -> None:
@@ -332,12 +343,14 @@ def test_28_autopilot_executes_valid_positive_arbitrage_and_mints_signed_kfs_pdf
         kfs_cache: dict[str, bytes] = {}
         prof = {**META_DF.sort_values("true_pd").iloc[5].to_dict(), "shop_name": "Sharma Medicos"}
         inv = parse_gst_invoice_pdf((FIXTURES / "01_metro_pharma_gst_invoice.pdf").read_bytes(), deduplicator=dedup)
-        out = auto.evaluate_and_execute_autonomous(
+        out = auto.evaluate_sandbox_decision(
             merchant_profile=prof, invoice=inv, cliff_gap_inr=62000.0,
             underwriter=UNDERWRITER, portfolio_el_pct=2.23, ledger=led, dlg_tracker=dlg, kfs_pdf_cache=kfs_cache,
         )
-        assert out["executed_autonomously"] is True
-        assert out["decision"] == "EXECUTED_AUTONOMOUS_DIRECT_SUPPLIER_PAY"
+        assert out["executed_autonomously"] is False
+        assert out["decision"] == "SANDBOX_PAYMENT_INSTRUCTION_PREPARED"
+        assert out["real_funds_moved"] is False
+        assert out["disbursal"]["execution_environment"] == "SANDBOX_ONLY"
         assert out["loan_id"] in kfs_cache and kfs_cache[out["loan_id"]].startswith(b"%PDF")
 
 
@@ -357,7 +370,7 @@ def test_29_autopilot_autonomously_aborts_duplicate_replay_and_tampered_gstin() 
         raw = (FIXTURES / "01_metro_pharma_gst_invoice.pdf").read_bytes()
         _ = parse_gst_invoice_pdf(raw, deduplicator=dedup)
         inv_dup = parse_gst_invoice_pdf(raw, deduplicator=dedup)
-        ab_dup = auto.evaluate_and_execute_autonomous(
+        ab_dup = auto.evaluate_sandbox_decision(
             merchant_profile=prof, invoice=inv_dup, cliff_gap_inr=60000.0,
             underwriter=UNDERWRITER, portfolio_el_pct=2.23, ledger=led, dlg_tracker=dlg, kfs_pdf_cache=kfs_cache,
         )
@@ -365,7 +378,7 @@ def test_29_autopilot_autonomously_aborts_duplicate_replay_and_tampered_gstin() 
         assert ab_dup["decision"] == "ABORTED_DUPLICATE_FINANCING"
 
         inv_bad = parse_whatsapp_hinglish_bill("Bill Rs 80,000 due 2026-12-19, 2% discount, GSTIN 07AABCM4821K1Z0", deduplicator=dedup)
-        ab_bad = auto.evaluate_and_execute_autonomous(
+        ab_bad = auto.evaluate_sandbox_decision(
             merchant_profile=prof, invoice=inv_bad, cliff_gap_inr=50000.0,
             underwriter=UNDERWRITER, portfolio_el_pct=2.23, ledger=led, dlg_tracker=dlg, kfs_pdf_cache=kfs_cache,
         )
@@ -373,7 +386,7 @@ def test_29_autopilot_autonomously_aborts_duplicate_replay_and_tampered_gstin() 
         assert ab_bad["decision"] in ("ABORTED_UNALLOWLISTED_COUNTERPARTY", "ABORTED_INVALID_MOD36_GSTIN")
 
 
-def test_30_autopilot_aborts_negative_arbitrage_and_dlg_breach() -> None:
+def test_30_autopilot_aborts_negative_arbitrage_and_synthetic_loss_guardrail_breach() -> None:
     from app.invoice_parser import parse_whatsapp_hinglish_bill
     from app.treasury_autopilot import ScopedTreasuryAutopilot
 
@@ -387,21 +400,21 @@ def test_30_autopilot_aborts_negative_arbitrage_and_dlg_breach() -> None:
 
         # Valid allowlisted GSTIN, but 0.1% discount -> negative arbitrage -> MUST ABORT!
         inv_low = parse_whatsapp_hinglish_bill("Bill MPD-2026-9911 Rs 90,000 due 2026-12-19, 0.1% cash discount, GSTIN 07AABCM4821K1ZH")
-        ab_low = auto.evaluate_and_execute_autonomous(
+        ab_low = auto.evaluate_sandbox_decision(
             merchant_profile=prof, invoice=inv_low, cliff_gap_inr=50000.0,
             underwriter=UNDERWRITER, portfolio_el_pct=2.23, ledger=led, dlg_tracker=dlg, kfs_pdf_cache=kfs_cache,
         )
         assert ab_low["executed_autonomously"] is False
         assert ab_low["decision"] == "ABORTED_NEGATIVE_OR_LOW_ARBITRAGE"
 
-        # High portfolio EL (4.8% >= 4.5% safety buffer) -> MUST ABORT!
+        # High synthetic portfolio EL (4.8% >= 4.5% application guardrail) -> MUST ABORT!
         inv_good = parse_gst_invoice_pdf((FIXTURES / "01_metro_pharma_gst_invoice.pdf").read_bytes())
-        ab_dlg = auto.evaluate_and_execute_autonomous(
+        ab_dlg = auto.evaluate_sandbox_decision(
             merchant_profile=prof, invoice=inv_good, cliff_gap_inr=50000.0,
             underwriter=UNDERWRITER, portfolio_el_pct=4.8, ledger=led, dlg_tracker=dlg, kfs_pdf_cache=kfs_cache,
         )
         assert ab_dlg["executed_autonomously"] is False
-        assert ab_dlg["decision"] == "ABORTED_DLG_CAP_HEADROOM"
+        assert ab_dlg["decision"] == "ABORTED_SYNTHETIC_LOSS_GUARDRAIL"
 
 
 def test_31_autopilot_frontend_and_backend_zero_em_dash_hygiene() -> None:
@@ -415,16 +428,18 @@ def test_31_autopilot_frontend_and_backend_zero_em_dash_hygiene() -> None:
 def test_32_paytm_split_settlement_normal_vs_monsoon_slow_day_shield() -> None:
     from app.split_settlement_engine import route_paytm_split_settlement
 
-    # Normal day: Rs.25,000 inflow -> 8% (Rs.2,000) routed to Lender RE, 92% (Rs.23,000) to Merchant Bank
+    # Normal-day scenario: sample allocation computes Rs.2,000 to the modelled lender route and Rs.23,000 to the merchant route
     norm = route_paytm_split_settlement(
         daily_customer_inflow_inr=25000.0, weekday_floor_p10_inr=16000.0, active_loan_outstanding_inr=64000.0, flex_sweep_pct=8.0, partner_bank="HDFC"
     )
-    assert norm["ppbl_dependency"] is False
+    assert norm["ppbl_dependency"] is None
+    assert norm["simulation_only"] is True
+    assert norm["live_paytm_rail_connected"] is False
     assert norm["slow_day_shield_triggered"] is False
     assert norm["splits"][1]["amount_inr"] == 2000.0
     assert norm["splits"][0]["amount_inr"] == 23000.0
 
-    # Monsoon slow day: Rs.3,200 inflow (< 45% of Rs.16,000 = Rs.7,200) -> 100% to Merchant, Rs.0 to Lender, Rs.0 penalty!
+    # Slow-day scenario: below 45% of the sample P10 floor, the modelled sweep is zero.
     slow = route_paytm_split_settlement(
         daily_customer_inflow_inr=3200.0, weekday_floor_p10_inr=16000.0, active_loan_outstanding_inr=64000.0, flex_sweep_pct=8.0, partner_bank="AXIS"
     )
@@ -453,19 +468,24 @@ def test_34_collect_before_credit_shrinks_loan_gap_at_zero_interest() -> None:
     )
     assert res["gap_after_recovery_inr"] == 26884.0
     assert res["estimated_borrowing_cost_saved_inr"] > 300.0
-    assert res["verified_upi_collect_link"].startswith("upi://pay?pa=m0000.store@pthdfc")
+    assert res["upi_payment_uri_preview"].startswith("upi://pay?pa=m0000.store@pthdfc")
+    assert res["payment_link_status"] == "URI_PREVIEW_NOT_VERIFIED_OR_SENT"
 
 
-def test_35_uli_origination_packet_contains_pseudonymized_borrower_and_138_lenders() -> None:
+def test_35_uli_origination_packet_is_a_document_package_not_live_connectivity() -> None:
     from app.split_settlement_engine import build_uli_origination_packet
 
     prof = META_DF.iloc[0].to_dict()
     uw = UNDERWRITER.score_merchant_with_attribution(prof)
     inv = parse_gst_invoice_pdf((FIXTURES / "01_metro_pharma_gst_invoice.pdf").read_bytes())
     pkt = build_uli_origination_packet(merchant=prof, invoice=inv, underwriting=uw, drawdown_inr=60000.0)
-    assert pkt["live_uli_lenders_available"] == 138
-    assert pkt["estimated_origination_cost_saving_pct"] == 60
+    assert pkt["live_rbi_uli_call"] is False
+    assert pkt["integration_status"] == "NOT_CONNECTED"
+    assert pkt["submission_mode"] == "DOCUMENT_PACKAGE_ONLY"
+    assert "live_uli_lenders_available" not in pkt
     assert pkt["beneficiary_gstin"] == inv["supplier_gstin"]
+    assert pkt["data_services_invoked"] == []
+    assert pkt["planned_data_sources_subject_to_partner_access"]
 
 
 def test_36_interactive_mandate_update_flips_autopilot_live() -> None:
@@ -481,7 +501,7 @@ def test_36_interactive_mandate_update_flips_autopilot_live() -> None:
         kfs_cache: dict[str, bytes] = {}
         prof = {**META_DF.sort_values("true_pd").iloc[5].to_dict(), "shop_name": "Sharma Medicos"}
         inv = parse_gst_invoice_pdf((FIXTURES / "01_metro_pharma_gst_invoice.pdf").read_bytes())
-        out = auto.evaluate_and_execute_autonomous(
+        out = auto.evaluate_sandbox_decision(
             merchant_profile=prof, invoice=inv, cliff_gap_inr=60000.0,
             underwriter=UNDERWRITER, portfolio_el_pct=2.23, ledger=led, dlg_tracker=dlg, kfs_pdf_cache=kfs_cache,
         )
@@ -609,7 +629,7 @@ def test_45_orchestrated_disbursal_saga_auto_compensates_on_bank_timeout() -> No
         store = CreditAccountConcurrencyStore(Path(td) / "saga.db")
         orch = DisbursalSagaOrchestrator(store, DistributedLockManager())
         rb = orch.execute_saga(merchant_id="M0000", drawdown_inr=45000.0, supplier_gstin="07AABCM4821K1ZH", simulate_step3_bank_failure=True)
-        assert rb["status"] == "SAGA_COMPENSATED_CLEAN_ROLLBACK"
+        assert rb["status"] == "SANDBOX_SAGA_COMPENSATED"
         assert rb["zero_balance_leak"] is True
         assert rb["balance_before_inr"] == rb["balance_after_inr"]
         assert rb["dlg_before_inr"] == rb["dlg_after_inr"]
@@ -657,7 +677,7 @@ def test_48_consistent_hash_shard_router_and_monthly_partitioning() -> None:
     assert a["shard_id"].startswith("pg_shard_")
 
 
-def test_49_meta_whatsapp_v26_template_and_hmac_webhook_verification() -> None:
+def test_49_meta_whatsapp_v26_template_and_hmac_webhook_verification(monkeypatch) -> None:
     from app.webhooks_qstash_meta import (
         build_meta_whatsapp_template_payload,
         dispatch_meta_whatsapp_template,
@@ -671,8 +691,12 @@ def test_49_meta_whatsapp_v26_template_and_hmac_webhook_verification() -> None:
     )
     assert payload["messaging_product"] == "whatsapp"
     assert payload["to"] == "919876543210"
+    monkeypatch.delenv("META_WA_ACCESS_TOKEN", raising=False)
+    monkeypatch.delenv("META_WA_PHONE_NUMBER_ID", raising=False)
     sent = dispatch_meta_whatsapp_template(payload)
-    assert "graph.facebook.com/v26.0/" in sent["endpoint"]
+    assert sent["mode"] == "DRY_RUN_NO_CREDENTIALS"
+    assert sent["endpoint"] is None
+    assert sent["real_message_sent"] is False
 
     raw = b'{"test":"ok"}'
     sig = "sha256=" + sign_hmac_sha256("sec", raw)
@@ -680,15 +704,18 @@ def test_49_meta_whatsapp_v26_template_and_hmac_webhook_verification() -> None:
     assert verify_meta_hub_signature("sec", raw + b"!", sig) is False
 
 
-def test_50_upstash_qstash_hmac_signature_and_backoff_headers() -> None:
+def test_50_upstash_qstash_jwt_signature_and_backoff_headers() -> None:
     from app.webhooks_qstash_meta import build_qstash_publish_headers, verify_qstash_signature
 
     raw = b'{"invoice":"MPD-2026-8841"}'
     hdrs = build_qstash_publish_headers(signing_secret="qsec", raw_body=raw, retries=3, schedule_id="sched_morning")
     assert hdrs["Upstash-Retries"] == "3"
     assert hdrs["Upstash-Retry-Delay"] == "pow(2, retried) * 1000"
-    assert verify_qstash_signature("qsec", raw, hdrs["Upstash-Signature"]) is True
-    assert verify_qstash_signature("qsec", raw + b"x", hdrs["Upstash-Signature"]) is False
+    callback = "https://galla.example/api/v1/webhooks/qstash/dispatch"
+    assert verify_qstash_signature("qsec", raw, hdrs["Upstash-Signature"], expected_url=callback) is True
+    assert verify_qstash_signature("qsec", raw, hdrs["Upstash-Signature"], expected_url="https://attacker.example/hook") is False
+    assert verify_qstash_signature("qsec", raw + b"x", hdrs["Upstash-Signature"], expected_url=callback) is False
+    assert verify_qstash_signature("wrong-current", raw, hdrs["Upstash-Signature"], next_signing_secret="qsec", expected_url=callback) is True
 
 
 def test_51_infra_manifests_docker_k8s_nginx_postgres_ci_present() -> None:
@@ -713,3 +740,97 @@ def test_52_full_v5_codebase_ast_and_zero_em_dash_hygiene() -> None:
         assert "\u2014" not in txt, f"Em dash found in {f}"
         if f.suffix == ".py":
             ast.parse(txt, filename=str(f))
+
+
+
+def test_53_runtime_store_persistent_idempotency_outbox_inbox_and_artifacts() -> None:
+    from app.persistence import RuntimeStore
+
+    with tempfile.TemporaryDirectory() as td:
+        store = RuntimeStore(f"sqlite:///{Path(td) / 'runtime.db'}")
+        claim = store.claim_idempotency("request-1", "hash-a")
+        assert claim["status"] == "CLAIMED"
+        store.complete_idempotency("request-1", {"status": "accepted", "amount": 100})
+        replay = store.claim_idempotency("request-1", "hash-a")
+        assert replay["status"] == "REPLAY" and replay["response"]["amount"] == 100
+        assert store.claim_idempotency("request-1", "hash-b")["status"] == "CONFLICT"
+
+        event = store.enqueue_outbox("invoice.created", {"invoice_id": "INV-1"}, message_id="evt-1")
+        assert event["status"] == "QUEUED"
+        claimed = store.claim_outbox(limit=1)
+        assert claimed[0]["message_id"] == "evt-1"
+        assert claimed[0]["payload"]["invoice_id"] == "INV-1"
+        store.finish_outbox("evt-1")
+        assert store.record_inbox("meta", "wamid.1", b'{"ok":true}') is True
+        assert store.record_inbox("meta", "wamid.1", b'{"ok":true}') is False
+        store.save_loan_artifact("LOAN-1", b"%PDF-preview", {"sha256": "abc"})
+        assert store.get_loan_pdf("LOAN-1") == b"%PDF-preview"
+        snap = store.snapshot()
+        assert snap["persistent"] is True and snap["outbox_done"] == 1
+        store.engine.dispose()
+
+
+def test_54_outbox_reclaims_abandoned_processing_lease_and_routes_to_dlq() -> None:
+    from sqlalchemy import text
+    from app.persistence import RuntimeStore
+
+    with tempfile.TemporaryDirectory() as td:
+        store = RuntimeStore(f"sqlite:///{Path(td) / 'outbox.db'}")
+        store.enqueue_outbox("retry.me", {"attempt": 1}, message_id="evt-retry")
+        first = store.claim_outbox(limit=1, lease_seconds=5)[0]
+        assert first["attempts"] == 1
+        with store.engine.begin() as conn:
+            conn.execute(text("UPDATE galla_outbox_messages SET updated_at=0 WHERE message_id='evt-retry'"))
+        second = store.claim_outbox(limit=1, lease_seconds=5)[0]
+        assert second["attempts"] == 2
+        assert store.retry_outbox("evt-retry", "terminal provider failure", max_attempts=2) == "DEAD"
+        assert store.snapshot()["outbox_dead"] == 1
+        store.engine.dispose()
+
+
+def test_55_meta_webhook_parser_reads_cloud_api_envelope_and_ignores_status_events() -> None:
+    from app.webhooks_qstash_meta import extract_meta_whatsapp_messages
+
+    body = {"entry": [{"changes": [{"value": {
+        "contacts": [{"wa_id": "919876543210", "profile": {"name": "City Clinic"}}],
+        "messages": [{"id": "wamid.abc", "from": "919876543210", "timestamp": "1797379200",
+                      "type": "text", "text": {"body": "Invoice MPD-1 amount Rs 5000"}}],
+        "statuses": [{"id": "wamid.old", "status": "delivered"}],
+    }}]}]}
+    messages = extract_meta_whatsapp_messages(body)
+    assert len(messages) == 1
+    assert messages[0]["provider_event_id"] == "wamid.abc"
+    assert messages[0]["sender_name"] == "City Clinic"
+
+
+def test_56_consistent_hash_ring_limits_remapping_when_shard_added() -> None:
+    from app.db_architecture import ConsistentHashShardRouter
+
+    old = ConsistentHashShardRouter(num_shards=4)
+    new = ConsistentHashShardRouter(num_shards=5)
+    merchants = [f"MERCHANT-{i:04d}" for i in range(500)]
+    moved = sum(old.route_merchant(mid)["shard_id"] != new.route_merchant(mid)["shard_id"] for mid in merchants)
+    assert 0 < moved < 170
+    assert old.route_merchant("MERCHANT-1")["routing_algorithm"] == "SHA256_CONSISTENT_HASH_RING"
+
+
+def test_57_persisted_whatsapp_consent_record_and_revocation(tmp_path):
+    from app.persistence import RuntimeStore
+
+    store = RuntimeStore(f"sqlite:///{tmp_path / 'consent.db'}")
+    store.record_whatsapp_consent("+919876543210", "COLLECTION_REMINDER", "partner-ref-001", True, "TEST_PARTNER")
+    assert store.has_whatsapp_consent("+919876543210", "COLLECTION_REMINDER", "partner-ref-001")
+    assert not store.has_whatsapp_consent("+919876543210", "COLLECTION_REMINDER", "wrong-ref")
+    store.record_whatsapp_consent("+919876543210", "COLLECTION_REMINDER", "partner-ref-001", False, "TEST_PARTNER")
+    assert not store.has_whatsapp_consent("+919876543210", "COLLECTION_REMINDER", "partner-ref-001")
+
+
+def test_58_sector_specific_counterparty_streams_are_not_pharmacy_only() -> None:
+    pharmacy = default_counterparty_streams("M0000")
+    electronics = default_counterparty_streams("M0001")
+    kirana = default_counterparty_streams("M0002")
+    assert "City Clinic" in pharmacy[0]["counterparty"]
+    assert "IT Reseller" in electronics[0]["counterparty"]
+    assert "Restaurant" in kirana[0]["counterparty"]
+    assert "Bharat FMCG" in kirana[1]["counterparty"]
+    assert len({pharmacy[0]["counterparty"], electronics[0]["counterparty"], kirana[0]["counterparty"]}) == 3

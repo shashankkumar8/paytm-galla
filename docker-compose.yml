@@ -1,3 +1,5 @@
+name: paytm-galla
+
 services:
   nginx-gateway:
     image: nginx:1.27-alpine
@@ -6,48 +8,157 @@ services:
     volumes:
       - ./infra/nginx/api_gateway.conf:/etc/nginx/nginx.conf:ro
     depends_on:
-      - galla-api-1
-      - galla-api-2
+      galla-api-1:
+        condition: service_healthy
+      galla-api-2:
+        condition: service_healthy
+      frontend:
+        condition: service_started
+    restart: unless-stopped
+
+  frontend:
+    build: ./frontend
+    environment:
+      - VITE_API_BASE=
+    expose:
+      - "80"
+    restart: unless-stopped
 
   galla-api-1:
     build: ./backend
-    environment:
-      - GALLA_NODE_ID=galla-api-1
-      - DATABASE_URL=postgresql://galla:galla@postgres-primary:5432/paytm_galla
-      - READ_REPLICA_URL=postgresql://galla:galla@postgres-replica:5432/paytm_galla
-      - REDIS_URL=redis://redis:6379/0
+    environment: &galla-api-env
+      APP_ENV: ${APP_ENV:-development}
+      GALLA_NODE_ID: galla-api-1
+      GALLA_STATE_DIR: /app/.local
+      DATABASE_URL: postgresql+psycopg://galla:${POSTGRES_PASSWORD:-galla_dev_only_change_me}@postgres-primary:5432/paytm_galla
+      READ_REPLICA_URL: postgresql+psycopg://galla:${POSTGRES_PASSWORD:-galla_dev_only_change_me}@postgres-replica:5432/paytm_galla
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-8}
+      REDIS_URL: redis://redis:6379/0
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:8080,http://localhost:5173}
+      META_APP_SECRET: ${META_APP_SECRET:-}
+      META_VERIFY_TOKEN: ${META_VERIFY_TOKEN:-}
+      META_WA_ACCESS_TOKEN: ${META_WA_ACCESS_TOKEN:-}
+      META_WA_PHONE_NUMBER_ID: ${META_WA_PHONE_NUMBER_ID:-}
+      META_GRAPH_API_VERSION: ${META_GRAPH_API_VERSION:-v26.0}
+      QSTASH_CURRENT_SIGNING_KEY: ${QSTASH_CURRENT_SIGNING_KEY:-}
+      QSTASH_NEXT_SIGNING_KEY: ${QSTASH_NEXT_SIGNING_KEY:-}
+      QSTASH_CALLBACK_URL: ${QSTASH_CALLBACK_URL:-}
+      QSTASH_TOKEN: ${QSTASH_TOKEN:-}
+      QSTASH_DESTINATION_URL: ${QSTASH_DESTINATION_URL:-}
+      GALLA_SIGNING_KEY_PEM: ${GALLA_SIGNING_KEY_PEM:-}
+      GALLA_INTERNAL_API_TOKEN: ${GALLA_INTERNAL_API_TOKEN:-}
+      GALLA_CRON_TOKEN: ${GALLA_CRON_TOKEN:-}
+    volumes:
+      - galla-shared-state:/app/.local
     depends_on:
-      - postgres-primary
-      - redis
+      postgres-primary:
+        condition: service_healthy
+      postgres-replica:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=3)"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 45s
+    restart: unless-stopped
 
   galla-api-2:
     build: ./backend
     environment:
-      - GALLA_NODE_ID=galla-api-2
-      - DATABASE_URL=postgresql://galla:galla@postgres-primary:5432/paytm_galla
-      - READ_REPLICA_URL=postgresql://galla:galla@postgres-replica:5432/paytm_galla
-      - REDIS_URL=redis://redis:6379/0
+      <<: *galla-api-env
+      GALLA_NODE_ID: galla-api-2
+    volumes:
+      - galla-shared-state:/app/.local
     depends_on:
-      - postgres-primary
-      - redis
+      postgres-primary:
+        condition: service_healthy
+      postgres-replica:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=3)"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 45s
+    restart: unless-stopped
+
+  galla-worker:
+    build: ./backend
+    command: ["python", "-m", "app.worker"]
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      GALLA_NODE_ID: galla-worker
+      DATABASE_URL: postgresql+psycopg://galla:${POSTGRES_PASSWORD:-galla_dev_only_change_me}@postgres-primary:5432/paytm_galla
+      READ_REPLICA_URL: postgresql+psycopg://galla:${POSTGRES_PASSWORD:-galla_dev_only_change_me}@postgres-replica:5432/paytm_galla
+      DB_POOL_SIZE: 4
+      QSTASH_TOKEN: ${QSTASH_TOKEN:-}
+      QSTASH_DESTINATION_URL: ${QSTASH_DESTINATION_URL:-}
+      GALLA_INTERNAL_API_TOKEN: ${GALLA_INTERNAL_API_TOKEN:-}
+      GALLA_CRON_TOKEN: ${GALLA_CRON_TOKEN:-}
+    depends_on:
+      postgres-primary:
+        condition: service_healthy
+    restart: unless-stopped
 
   postgres-primary:
     image: postgres:16-alpine
+    command: ["postgres", "-c", "wal_level=replica", "-c", "max_wal_senders=10", "-c", "wal_keep_size=256MB", "-c", "hba_file=/etc/postgresql/pg_hba.conf"]
     environment:
-      - POSTGRES_USER=galla
-      - POSTGRES_PASSWORD=galla
-      - POSTGRES_DB=paytm_galla
+      POSTGRES_USER: galla
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-galla_dev_only_change_me}
+      POSTGRES_DB: paytm_galla
+      REPLICATION_PASSWORD: ${REPLICATION_PASSWORD:-galla_replication_dev_only}
     volumes:
-      - ./infra/postgres/01_schema_partitioning_indexes.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
+      - galla-pg-primary:/var/lib/postgresql/data
+      - ./infra/postgres/primary/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
+      - ./infra/postgres/primary/00_replication.sh:/docker-entrypoint-initdb.d/00_replication.sh:ro
+      - ./infra/postgres/01_schema_partitioning_indexes.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+      - ./infra/postgres/02_runtime_tables.sql:/docker-entrypoint-initdb.d/02_runtime_tables.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U galla -d paytm_galla"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
 
   postgres-replica:
     image: postgres:16-alpine
+    entrypoint: ["/bin/sh", "/scripts/start-replica.sh"]
     environment:
-      - POSTGRES_USER=galla
-      - POSTGRES_PASSWORD=galla
-      - POSTGRES_DB=paytm_galla
+      PGDATA: /var/lib/postgresql/data
+      REPLICATION_PASSWORD: ${REPLICATION_PASSWORD:-galla_replication_dev_only}
+    volumes:
+      - galla-pg-replica:/var/lib/postgresql/data
+      - ./infra/postgres/replica/start-replica.sh:/scripts/start-replica.sh:ro
+    depends_on:
+      postgres-primary:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U galla -d paytm_galla"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
 
   redis:
     image: redis:7-alpine
-    ports:
-      - "6379:6379"
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+    volumes:
+      - galla-redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+volumes:
+  galla-shared-state:
+  galla-pg-primary:
+  galla-pg-replica:
+  galla-redis-data:

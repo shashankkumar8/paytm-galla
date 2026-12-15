@@ -1,903 +1,394 @@
-import React, { useCallback, useEffect, useState } from "react";
-import { PaytmGallaLogo } from "./components/PaytmGallaLogo";
-import { CashflowFanChart } from "./components/CashflowFanChart";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { AutopilotDaemonPanel } from "./components/AutopilotDaemonPanel";
-import { ErrorBoundary } from "./components/ErrorBoundary";
+import { CashflowFanChart } from "./components/CashflowFanChart";
 import { SplitSettlementAndMdrPanel } from "./components/SplitSettlementAndMdrPanel";
 import { SystemsArchitectureLab } from "./components/SystemsArchitectureLab";
-import { playSoundboxConfirmChime } from "./lib/audio";
-import { verifyMerkleProofOffline } from "./lib/merkleVerify";
+import { TrustAndRiskPanel } from "./components/TrustAndRiskPanel";
 import {
-  API_BASE,
   analyzeInvoiceAndCliff,
-  analyzeWhatsAppBill,
   disburseToSupplier,
-  eraseDpdpOptional,
-  exerciseCoolingOffExit,
-  fetchAuditIntegrity,
-  fetchDpdp,
+  fetchCollectBeforeCredit,
+  fetchCounterpartyCadence,
   fetchFixtureFile,
   fetchHealth,
   fetchMerchants,
-  fetchMerkleProof,
-  fetchSignedDlgDisclosure,
-  resetAllState,
-  runAdversarialDrills,
-  runIsolatedBenchmark,
-  runStressTest,
-  updateDpdpConsent,
-  uploadCustomMerchantCsv,
+  runAutopilotCycle,
 } from "./lib/api";
 
-type Tab = "AUTOPILOT" | "BILLS" | "SETTLEMENT" | "RISK_LAB" | "SYS_LAB";
+type Page = "overview" | "collections" | "invoices" | "settlement" | "automation" | "engineering" | "governance";
+type Dict = Record<string, any>;
+
+const money = (value: unknown, compact = false) => {
+  const n = Number(value || 0);
+  return new Intl.NumberFormat("en-IN", {
+    style: "currency", currency: "INR", maximumFractionDigits: compact ? 1 : 0,
+    notation: compact ? "compact" : "standard",
+  }).format(Number.isFinite(n) ? n : 0);
+};
+
+const prettyDate = (value?: string | null) => {
+  if (!value) return "Date pending";
+  const d = new Date(`${value}T00:00:00`);
+  return Number.isNaN(d.getTime()) ? value : d.toLocaleDateString("en-IN", { day: "numeric", month: "short" });
+};
+
+function Icon({ name, size = 18 }: { name: string; size?: number }) {
+  const common = { width: size, height: size, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.8, strokeLinecap: "round" as const, strokeLinejoin: "round" as const };
+  const paths: Record<string, React.ReactNode> = {
+    grid: <><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></>,
+    wallet: <><rect x="3" y="6" width="18" height="14" rx="2"/><path d="M3 9h18M16 14h2"/><path d="M6 6V4.8A1.8 1.8 0 0 1 7.8 3H19"/></>,
+    file: <><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h8"/></>,
+    repeat: <><path d="m17 2 4 4-4 4"/><path d="M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4"/><path d="M21 13v2a3 3 0 0 1-3 3H3"/></>,
+    sliders: <><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3"/><path d="M2 14h4M10 8h4M18 16h4"/></>,
+    activity: <><path d="M3 12h4l3-8 4 16 3-8h4"/></>,
+    shield: <><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="m9 12 2 2 4-4"/></>,
+    arrow: <><path d="M5 12h14M13 6l6 6-6 6"/></>,
+    arrowUp: <><path d="M12 19V5M6 11l6-6 6 6"/></>,
+    arrowDown: <><path d="M12 5v14M18 13l-6 6-6-6"/></>,
+    check: <path d="m5 12 4 4L19 6"/>,
+    alert: <><path d="M10.3 3.9 2.4 17.5A2 2 0 0 0 4.1 20h15.8a2 2 0 0 0 1.7-2.5L13.7 3.9a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4M12 17h.01"/></>,
+    copy: <><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></>,
+    upload: <><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 20h16"/></>,
+    external: <><path d="M14 3h7v7M10 14 21 3"/><path d="M19 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h6"/></>,
+    clock: <><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></>,
+    zap: <path d="m13 2-3 9h7l-6 11 2-9H6l7-11Z"/>,
+    menu: <><path d="M4 6h16M4 12h16M4 18h16"/></>,
+    close: <><path d="m18 6-12 12M6 6l12 12"/></>,
+    bell: <><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></>,
+    spark: <><path d="m12 3 1.6 6.4L20 11l-6.4 1.6L12 19l-1.6-6.4L4 11l6.4-1.6L12 3Z"/><path d="m19 16 .7 2.3L22 19l-2.3.7L19 22l-.7-2.3L16 19l2.3-.7L19 16Z"/></>,
+  };
+  return <svg {...common} aria-hidden="true">{paths[name] || paths.activity}</svg>;
+}
+
+function Pill({ children, tone = "slate" }: { children: React.ReactNode; tone?: "slate" | "green" | "amber" | "red" | "blue" }) {
+  const styles = {
+    slate: "bg-slate-100 text-slate-600 ring-slate-200",
+    green: "bg-emerald-50 text-emerald-700 ring-emerald-200",
+    amber: "bg-amber-50 text-amber-800 ring-amber-200",
+    red: "bg-rose-50 text-rose-700 ring-rose-200",
+    blue: "bg-sky-50 text-sky-700 ring-sky-200",
+  };
+  return <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[10px] font-bold tracking-wide ring-1 ring-inset ${styles[tone]}`}>{children}</span>;
+}
+
+function Button({ children, onClick, variant = "primary", disabled = false, icon, className = "" }: {
+  children: React.ReactNode; onClick?: () => void; variant?: "primary" | "secondary" | "quiet" | "danger"; disabled?: boolean; icon?: string; className?: string;
+}) {
+  const styles = {
+    primary: "bg-[#062B69] text-white shadow-[0_6px_16px_rgba(6,43,105,.14)] hover:bg-[#0A3B87] disabled:bg-slate-300 disabled:shadow-none",
+    secondary: "bg-white text-[#15345F] ring-1 ring-inset ring-slate-200 hover:bg-slate-50 disabled:text-slate-300",
+    quiet: "bg-transparent text-slate-600 hover:bg-slate-100 disabled:text-slate-300",
+    danger: "bg-rose-600 text-white hover:bg-rose-700 disabled:bg-slate-300",
+  };
+  return <button type="button" onClick={onClick} disabled={disabled} className={`inline-flex min-h-10 items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold transition disabled:cursor-not-allowed ${styles[variant]} ${className}`}>{icon && <Icon name={icon} size={15}/>} {children}</button>;
+}
+
+function SectionHeading({ eyebrow, title, detail, right }: { eyebrow?: string; title: string; detail?: string; right?: React.ReactNode }) {
+  return <div className="mb-5 flex flex-wrap items-end justify-between gap-3"><div>{eyebrow && <p className="mb-1.5 text-[10px] font-extrabold uppercase tracking-[.18em] text-sky-700">{eyebrow}</p>}<h2 className="text-xl font-extrabold tracking-tight text-[#122B4D]">{title}</h2>{detail && <p className="mt-1 text-xs text-slate-500">{detail}</p>}</div>{right}</div>;
+}
+
+function MetricCard({ label, value, note, icon, tone = "blue" }: { label: string; value: string; note: string; icon: string; tone?: "blue" | "green" | "amber" | "red" }) {
+  const tones = { blue: "bg-sky-50 text-sky-700", green: "bg-emerald-50 text-emerald-700", amber: "bg-amber-50 text-amber-700", red: "bg-rose-50 text-rose-700" };
+  return <div className="g-card p-4"><div className="flex items-start justify-between gap-3"><p className="text-[10px] font-extrabold uppercase tracking-[.13em] text-slate-500">{label}</p><span className={`flex h-8 w-8 items-center justify-center rounded-xl ${tones[tone]}`}><Icon name={icon} size={16}/></span></div><p className="mt-3 text-[25px] font-extrabold tracking-tight text-[#112B4F]">{value}</p><p className="mt-1 text-[11px] text-slate-500">{note}</p></div>;
+}
 
 export default function App() {
-  const [tab, setTab] = useState<Tab>("AUTOPILOT");
-  const [health, setHealth] = useState<Record<string, unknown> | null>(null);
-  const [merchants, setMerchants] = useState<Array<Record<string, unknown>>>([]);
+  const [page, setPage] = useState<Page>("overview");
+  const [mobileNav, setMobileNav] = useState(false);
+  const [health, setHealth] = useState<Dict | null>(null);
+  const [merchants, setMerchants] = useState<Dict[]>([]);
   const [selectedId, setSelectedId] = useState("M0000");
+  const [cadence, setCadence] = useState<Dict | null>(null);
+  const [collect, setCollect] = useState<Dict | null>(null);
+  const [analysis, setAnalysis] = useState<Dict | null>(null);
+  const [cycle, setCycle] = useState<Dict | null>(null);
+  const [instruction, setInstruction] = useState<Dict | null>(null);
   const [openingCash, setOpeningCash] = useState(55000);
-
-  const [analysis, setAnalysis] = useState<Record<string, unknown> | null>(null);
-  const [lastFile, setLastFile] = useState<File | null>(null);
-  const [stackMode, setStackMode] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [errorMsg, setErrorMsg] = useState("");
-  const [waInput, setWaInput] = useState(
-    "Bhai Sharma ji, MPD-2026-9012 ka Rs 1,62,000 2026-12-19 tak bhej dena, 4 din mein doge toh 2% cash discount milega, GSTIN 07AABCM4821K1ZH"
-  );
+  const [cycleRunning, setCycleRunning] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [reminderOpen, setReminderOpen] = useState(false);
+  const [reminderText, setReminderText] = useState("");
+  const [selectedOffer, setSelectedOffer] = useState(0);
+  const [uploadName, setUploadName] = useState("");
 
-  const [disbursalRes, setDisbursalRes] = useState<Record<string, unknown> | null>(null);
-  const [coolingOffRes, setCoolingOffRes] = useState<Record<string, unknown> | null>(null);
-
-  // Risk & DLG Lab
-  const [demandShock, setDemandShock] = useState(-30);
-  const [inflationShock, setInflationShock] = useState(15);
-  const [p2mBoost, setP2mBoost] = useState(0);
-  const [stressRes, setStressRes] = useState<Record<string, unknown> | null>(null);
-  const [dlgDisclosure, setDlgDisclosure] = useState<Record<string, unknown> | null>(null);
-  const [benchmarkRes, setBenchmarkRes] = useState<Record<string, unknown> | null>(null);
-  const [drillsRes, setDrillsRes] = useState<Record<string, unknown> | null>(null);
-  const [merkleStatus, setMerkleStatus] = useState("");
-
-  // Paytm Executive P&L Rollup Calculator sliders
-  const [adoptionPct, setAdoptionPct] = useState(12);
-  const [monthlyTurnInr, setMonthlyTurnInr] = useState(110000);
-
-  // Drawers
-  const [dpdpOpen, setDpdpOpen] = useState(false);
-  const [dpdpData, setDpdpData] = useState<Record<string, unknown> | null>(null);
-  const [presenterOpen, setPresenterOpen] = useState(false);
-
-  const loadCore = useCallback(async () => {
+  const loadDashboard = useCallback(async (merchantId = selectedId) => {
     try {
-      const [h, m, st, dlg] = await Promise.all([
-        fetchHealth(),
-        fetchMerchants(),
-        runStressTest(-30, 15, 0),
-        fetchSignedDlgDisclosure(),
-      ]);
+      const [h, allMerchants] = await Promise.all([fetchHealth(), fetchMerchants()]);
       setHealth(h);
-      setMerchants(m);
-      setStressRes(st);
-      setDlgDisclosure(dlg);
-      setErrorMsg("");
-    } catch {
-      setErrorMsg("Backend offline. Run .\start_backend.ps1 to boot FastAPI on port 8000.");
-    }
-  }, []);
-
-  useEffect(() => {
-    loadCore();
-  }, [loadCore]);
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "s") {
-        e.preventDefault();
-        setPresenterOpen((v) => !v);
+      setMerchants(allMerchants);
+      const active = allMerchants.find((m: Dict) => String(m.merchant_id) === merchantId) || allMerchants[0];
+      if (active) {
+        const mid = String(active.merchant_id);
+        setSelectedId(mid);
+        setOpeningCash(Number(active.opening_cash || 0));
+        const [c, cb] = await Promise.all([fetchCounterpartyCadence(mid), fetchCollectBeforeCredit(mid)]);
+        setCadence(c);
+        setCollect(cb);
       }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
+      setError("");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not connect to the Galla API. Start the backend and retry.");
+      setHealth(null);
+    }
+  }, [selectedId]);
 
-  const activeMerchant = merchants.find((m) => String(m.merchant_id) === selectedId) || merchants[0];
-  const activeUw = activeMerchant?.underwriting_summary as Record<string, unknown> | undefined;
+  useEffect(() => { loadDashboard("M0000"); }, []);
 
-  const runInvoiceAnalysis = async (file: File, stack = stackMode) => {
-    setLoading(true);
-    setErrorMsg("");
-    setLastFile(file);
+  const activeMerchant = useMemo(() => merchants.find((m) => String(m.merchant_id) === selectedId) || merchants[0], [merchants, selectedId]);
+  const streams = (cadence?.streams || []) as Dict[];
+  const overdueStream = streams.find((s) => s.status === "MISSING_EXPECTED_INFLOW");
+  const upcomingStream = streams.find((s) => s.status === "UPCOMING_RECURRING_OBLIGATION");
+  const invoice = analysis?.invoice as Dict | undefined;
+  const cashflow = analysis?.cashflow_cliff as Dict | undefined;
+  const offerScenarios = ((analysis?.illustrative_lender_offers as Dict)?.illustrative_lender_offer_scenarios || []) as Dict[];
+  const selectedOfferData = offerScenarios[selectedOffer] || offerScenarios[0];
+  const forecastDays = (cashflow?.forecast_14d || []) as Dict[];
+  const apiOnline = Boolean(health?.status === "OK");
+
+  const runInvoice = async (file: File) => {
+    setLoading(true); setError(""); setInstruction(null); setUploadName(file.name);
     try {
-      const res = await analyzeInvoiceAndCliff({
-        merchantId: selectedId,
-        openingCash,
-        demandShockPct: 0,
-        stackWithExisting: stack,
-        file,
-      });
-      setAnalysis(res);
-      setDisbursalRes(null);
-      setCoolingOffRes(null);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Failed to parse GST PDF");
-    } finally {
+      const result = await analyzeInvoiceAndCliff({ merchantId: selectedId, openingCash, demandShockPct: 0, stackWithExisting: false, file });
+      setAnalysis(result); setSelectedOffer(0); setNotice("Invoice evidence processed and cashflow decision refreshed."); setPage("invoices");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Invoice analysis failed. Check the file and retry.");
+    } finally { setLoading(false); }
+  };
+
+  const loadSampleInvoice = async () => {
+    setLoading(true); setError("");
+    try {
+      const file = await fetchFixtureFile(String(activeMerchant?.default_invoice || "01_metro_pharma_gst_invoice.pdf"));
+      await runInvoice(file);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not load the bundled sample invoice.");
       setLoading(false);
     }
   };
 
-  const handleUploadCustomCsv = async (file: File) => {
-    setLoading(true);
-    setErrorMsg("");
+  const runDecisionCycle = async () => {
+    setCycleRunning(true); setError(""); setNotice("");
     try {
-      const res = await uploadCustomMerchantCsv({
-        file,
-        shopName: file.name.replace(/\.csv$/i, "").replace(/_/g, " "),
-        segment: "KIRANA_WHOLESALE",
-        tenureMonths: 8,
-      });
-      await loadCore();
-      setSelectedId(String(res.merchant.merchant_id));
-      setOpeningCash(Number(res.merchant.opening_cash || 40000));
-      setAnalysis(null);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "CSV upload failed");
-    } finally {
-      setLoading(false);
-    }
+      const result = await runAutopilotCycle(selectedId);
+      setCycle(result);
+      setNotice("Decision cycle completed. Review the three outcomes below.");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Decision cycle did not complete.");
+    } finally { setCycleRunning(false); }
   };
 
-  const handleDisburseOffer = async (offer: Record<string, unknown>) => {
-    if (!inv) return;
-    setLoading(true);
-    setErrorMsg("");
+  const prepareReminder = () => {
+    const message = String(collect?.whatsapp_polite_nudge_hi || "Your recurring invoice appears overdue. Please review the pending payment.");
+    setReminderText(message);
+    setReminderOpen(true);
+  };
+
+  const copyText = async (text: string, label: string) => {
+    try { await navigator.clipboard.writeText(text); setNotice(`${label} copied to clipboard.`); }
+    catch { setNotice("Clipboard access was blocked by the browser. Select and copy the text manually."); }
+  };
+
+  const createSandboxInstruction = async () => {
+    if (!invoice || !selectedOfferData) return;
+    setLoading(true); setError("");
     try {
-      const idemKey = `disb-${selectedId}-${String(inv.invoice_no)}-${String(offer.lender_re_name)}`;
-      const res = await disburseToSupplier(
-        {
-          merchant_id: selectedId,
-          lender_re_name: offer.lender_re_name,
-          supplier_name: inv.supplier_name,
-          supplier_gstin: inv.supplier_gstin,
-          supplier_bank_beneficiary: inv.supplier_bank_beneficiary,
-          invoice_no: inv.invoice_no,
-          sanctioned_drawdown_inr: offer.sanctioned_drawdown_inr,
-          tenor_days: offer.tenor_days,
-          interest_rate_pa_pct: offer.interest_rate_pa_pct,
-          processing_fee_inr: offer.processing_fee_inr,
-          interest_cost_inr: offer.interest_cost_inr,
-          total_credit_cost_inr: offer.total_credit_cost_inr,
-          kfs_all_in_apr_pct: offer.kfs_all_in_apr_pct,
-          cooling_off_period_days: offer.cooling_off_period_days,
-          optimal_flex_sweep_pct: offer.optimal_flex_sweep_pct,
-          early_discount_savings_inr: offer.early_discount_savings_inr,
-          net_merchant_profit_inr: offer.net_merchant_profit_inr,
-        },
-        idemKey
-      );
-      setDisbursalRes(res);
-      playSoundboxConfirmChime();
-      setDlgDisclosure(await fetchSignedDlgDisclosure());
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Disbursal failed");
-    } finally {
-      setLoading(false);
-    }
+      const idem = `galla-${selectedId}-${String(invoice.invoice_no)}-${Date.now()}`;
+      const result = await disburseToSupplier({
+        merchant_id: selectedId,
+        lender_re_name: selectedOfferData.lender_re_name,
+        supplier_name: invoice.supplier_name,
+        supplier_gstin: invoice.supplier_gstin,
+        supplier_bank_beneficiary: invoice.supplier_bank_beneficiary,
+        invoice_no: invoice.invoice_no,
+        sanctioned_drawdown_inr: selectedOfferData.sanctioned_drawdown_inr,
+        tenor_days: selectedOfferData.tenor_days,
+        interest_rate_pa_pct: selectedOfferData.interest_rate_pa_pct,
+        processing_fee_inr: selectedOfferData.processing_fee_inr,
+        interest_cost_inr: selectedOfferData.interest_cost_inr,
+        total_credit_cost_inr: selectedOfferData.total_credit_cost_inr,
+        kfs_all_in_apr_pct: selectedOfferData.kfs_all_in_apr_pct,
+        cooling_off_period_days: selectedOfferData.cooling_off_period_days,
+        optimal_flex_sweep_pct: selectedOfferData.optimal_flex_sweep_pct,
+        early_discount_savings_inr: selectedOfferData.early_discount_savings_inr,
+        net_merchant_profit_inr: selectedOfferData.net_merchant_profit_inr,
+      }, idem);
+      setInstruction(result); setNotice("Sandbox supplier instruction created. No funds were moved.");
+    } catch (e) { setError(e instanceof Error ? e.message : "Could not create sandbox instruction."); }
+    finally { setLoading(false); }
   };
 
-  const handleVerifyLatestMerkleOffline = async () => {
-    const info = await fetchAuditIntegrity();
-    const recent = (info.recent_events as Array<Record<string, unknown>>) || [];
-    if (!recent.length) {
-      setMerkleStatus("No ledger events yet. Run Autopilot or parse a bill first.");
-      return;
-    }
-    const evId = Number(recent[0].event_id);
-    const proof = await fetchMerkleProof(evId);
-    const check = await verifyMerkleProofOffline(proof.leaf_hash, proof.proof_path, proof.merkle_root);
-    setMerkleStatus(
-      check.valid
-        ? `VERIFIED OFFLINE IN BROWSER WEB CRYPTO (Event #${evId}, Depth=${proof.proof_path.length}, Root=${check.computedRoot.slice(0, 18)}...)`
-        : "MERKLE PROOF FAILED"
-    );
+  const onMerchantChange = async (id: string) => {
+    setSelectedId(id); setAnalysis(null); setCycle(null); setInstruction(null); setReminderOpen(false);
+    await loadDashboard(id);
   };
 
-  const fMetrics = health?.forecaster_metrics as Record<string, unknown> | undefined;
-  const uMetrics = health?.underwriter_metrics as Record<string, unknown> | undefined;
-  const modelBench = uMetrics?.model_benchmark as Record<string, unknown> | undefined;
-  const inv = analysis?.invoice as Record<string, unknown> | undefined;
-  const cliff = analysis?.cashflow_cliff as Record<string, unknown> | undefined;
-  const offersObj = analysis?.rbi_para6_offers as Record<string, unknown> | undefined;
-  const offers = (offersObj?.rbi_para6_unbiased_marketplace_offers as Array<Record<string, unknown>>) || [];
-  const shield = analysis?.slow_day_shield_comparison as Record<string, unknown> | undefined;
-  const telemetry = analysis?.telemetry as Record<string, unknown> | undefined;
-  const dlgPayload = dlgDisclosure?.payload as Record<string, unknown> | undefined;
+  const pageMeta: Record<Page, { title: string; subtitle: string }> = {
+    overview: { title: "Merchant command centre", subtitle: "A clear view of cash, collections and the next best action." },
+    collections: { title: "Collections desk", subtitle: "Recover money already earned before recommending new credit." },
+    invoices: { title: "Supplier bills & decisions", subtitle: "Turn invoice evidence into an explainable cashflow and funding decision." },
+    settlement: { title: "Settlement protection", subtitle: "Test how a flexible collection-linked sweep behaves on strong and slow days." },
+    automation: { title: "Autopilot & mandate", subtitle: "Bound every decision with a merchant-approved mandate and auditable policy gates." },
+    engineering: { title: "Reliability workbench", subtitle: "Inspect fault handling, concurrency protection, event delivery and runtime topology." },
+    governance: { title: "Risk & governance", subtitle: "Bring in merchant evidence, manage purpose controls and verify decision integrity." },
+  };
 
-  // Paytm P&L Rollup Math (anchored to Q2 FY27 1.64 Cr Soundboxes -> 38L addressable >=Rs.1.5L/mo stores)
-  const activeCreditStores = Math.round(3800000 * (adoptionPct / 100));
-  const annualDisbursedCr = Math.round((activeCreditStores * monthlyTurnInr * 12) / 1e7);
-  const paytmDistRevCr = Math.round(annualDisbursedCr * 0.025);
+  const navItems: Array<{ id: Page; label: string; icon: string; group: string }> = [
+    { id: "overview", label: "Overview", icon: "grid", group: "WORKSPACE" },
+    { id: "collections", label: "Collections", icon: "wallet", group: "WORKSPACE" },
+    { id: "invoices", label: "Supplier bills", icon: "file", group: "WORKSPACE" },
+    { id: "settlement", label: "Settlement guard", icon: "repeat", group: "WORKSPACE" },
+    { id: "automation", label: "Autopilot & mandate", icon: "sliders", group: "OPERATIONS" },
+    { id: "engineering", label: "Engineering", icon: "activity", group: "OPERATIONS" },
+    { id: "governance", label: "Risk & governance", icon: "shield", group: "OPERATIONS" },
+  ];
+
+  const choosePage = (p: Page) => { setPage(p); setMobileNav(false); };
 
   return (
-    <div className="min-h-screen bg-[#F5F7FA] text-[#102A43] flex flex-col">
-      {/* AUTHENTIC PAYTM FOR BUSINESS NAVBAR - ZERO DEMO BARS */}
-      <header className="sticky top-0 z-30 h-16 bg-white border-b border-slate-200 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
-        <div className="max-w-6xl mx-auto h-full px-4 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-6">
-            <PaytmGallaLogo />
-            <nav className="hidden md:flex items-center gap-1.5">
-              {([
-                ["AUTOPILOT", "Overview & Autopilot"],
-                ["BILLS", "Supplier Bills & Credit"],
-                ["SETTLEMENT", "Split Settlement & MDR"],
-                ["RISK_LAB", "Risk & DLG Lab"],
-                ["SYS_LAB", "Systems & Infra"],
-              ] as Array<[Tab, string]>).map(([k, label]) => (
-                <button
-                  key={k}
-                  type="button"
-                  onClick={() => setTab(k)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
-                    tab === k ? "bg-[#EEF7FD] text-[#002970]" : "text-slate-600 hover:text-[#002970]"
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </nav>
-          </div>
+    <div className="g-shell min-h-screen bg-[#F4F7FB] text-[#152B49]">
+      <aside className={`g-sidebar ${mobileNav ? "g-sidebar-open" : ""}`}>
+        <div className="flex items-center justify-between px-5 pt-6 pb-7">
+          <div className="g-brand"><span className="g-brand-mark">g.</span><span><b>galla</b><small>MERCHANT TREASURY OS</small></span></div>
+          <button className="lg:hidden text-white/70" onClick={() => setMobileNav(false)} aria-label="Close navigation"><Icon name="close"/></button>
+        </div>
+        <div className="px-4 pb-4"><div className="g-workspace-pill"><span className="g-status-dot"/> DEMO WORKSPACE <span className="ml-auto text-white/40">v6.1</span></div></div>
+        <nav className="px-3">
+          {(["WORKSPACE", "OPERATIONS"] as const).map((group) => <div key={group} className="mb-6">
+            <p className="px-3 pb-2 text-[9px] font-extrabold tracking-[.2em] text-slate-500">{group}</p>
+            {navItems.filter((n) => n.group === group).map((item) => <button key={item.id} onClick={() => choosePage(item.id)} className={`g-nav-item ${page === item.id ? "g-nav-active" : ""}`}><Icon name={item.icon}/><span>{item.label}</span>{item.id === "collections" && overdueStream && <span className="ml-auto h-1.5 w-1.5 rounded-full bg-amber-400"/>}</button>)}
+          </div>)}
+        </nav>
+        <div className="mt-auto px-4 pb-5">
+          <div className="g-sidebar-note"><div className="flex items-center gap-2 text-xs font-bold text-white"><Icon name="shield" size={15}/> Built for controlled finance</div><p>Decision support and payment previews only. No customer funds move in this prototype.</p></div>
+          <div className="mt-4 flex items-center justify-between px-2 text-[10px] text-slate-500"><span>GALLA PROTOTYPE</span><span>BUILD 6.1.0</span></div>
+        </div>
+      </aside>
 
+      <div className="g-main min-h-screen">
+        <header className="g-topbar">
+          <div className="flex min-w-0 items-center gap-3">
+            <button className="lg:hidden rounded-lg p-2 text-slate-600 hover:bg-slate-100" onClick={() => setMobileNav(true)} aria-label="Open navigation"><Icon name="menu"/></button>
+            <div className="min-w-0"><div className="flex items-center gap-2"><p className="truncate text-sm font-extrabold text-[#172E4F]">{pageMeta[page].title}</p><span className="hidden sm:inline-flex"><Pill tone="amber">SANDBOX</Pill></span></div><p className="hidden truncate text-[11px] text-slate-500 sm:block">{pageMeta[page].subtitle}</p></div>
+          </div>
           <div className="flex items-center gap-2.5">
-            <select
-              value={selectedId}
-              onChange={(e) => {
-                const id = e.target.value;
-                setSelectedId(id);
-                const found = merchants.find((m) => String(m.merchant_id) === id);
-                if (found) setOpeningCash(Number(found.opening_cash || 55000));
-                setAnalysis(null);
-                setDisbursalRes(null);
-              }}
-              className="rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-[#002970]"
-            >
-              {merchants.map((m) => (
-                <option key={String(m.merchant_id)} value={String(m.merchant_id)}>
-                  {String(m.shop_name)}
-                </option>
-              ))}
+            <div className={`hidden items-center gap-2 rounded-full px-3 py-2 text-[10px] font-bold sm:flex ${apiOnline ? "bg-emerald-50 text-emerald-700" : "bg-rose-50 text-rose-700"}`}><span className={`h-1.5 w-1.5 rounded-full ${apiOnline ? "bg-emerald-500" : "bg-rose-500"}`}/>{apiOnline ? "API CONNECTED" : "API OFFLINE"}</div>
+            <select aria-label="Select merchant" value={selectedId} onChange={(e) => onMerchantChange(e.target.value)} className="g-merchant-select">
+              {merchants.map((m) => <option key={String(m.merchant_id)} value={String(m.merchant_id)}>{String(m.shop_name)}</option>)}
             </select>
-            <button
-              type="button"
-              onClick={async () => {
-                setDpdpOpen(true);
-                setDpdpData(await fetchDpdp());
-              }}
-              className="px-3.5 py-1.5 rounded-full bg-[#002970] text-white text-xs font-bold hover:bg-[#001F54]"
-            >
-              DPDP Vault
-            </button>
+            <div className="g-avatar" title="Demo merchant workspace">S</div>
           </div>
-        </div>
-      </header>
+        </header>
 
-      {/* MOBILE / NARROW-VIEWPORT TAB STRIP (125%-150% ZOOM SAFE) */}
-      <div className="md:hidden bg-white border-b border-slate-200 px-4 py-2 overflow-x-auto">
-        <div className="flex items-center gap-1.5 min-w-max">
-          {([
-            ["AUTOPILOT", "Overview & Autopilot"],
-            ["BILLS", "Supplier Bills & Credit"],
-            ["SETTLEMENT", "Split Settlement & MDR"],
-            ["RISK_LAB", "Risk & DLG Lab"],
-            ["SYS_LAB", "Systems & Infra"],
-          ] as Array<[Tab, string]>).map(([k, label]) => (
-            <button
-              key={k}
-              type="button"
-              onClick={() => setTab(k)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition ${
-                tab === k ? "bg-[#EEF7FD] text-[#002970]" : "text-slate-600 hover:text-[#002970]"
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
+        <main className="mx-auto max-w-[1440px] px-4 py-5 sm:px-6 lg:px-8 lg:py-7">
+          {error && <div className="mb-4 flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800"><Icon name="alert" size={16}/><span>{error}</span><button onClick={() => loadDashboard(selectedId)} className="ml-auto font-bold underline">Retry</button></div>}
+          {notice && <div className="mb-4 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-semibold text-emerald-800"><Icon name="check" size={15}/>{notice}<button onClick={() => setNotice("")} className="ml-auto text-emerald-700">Dismiss</button></div>}
+
+          {page === "overview" && <div className="space-y-5">
+            <div className="flex flex-wrap items-end justify-between gap-3"><div><p className="text-[10px] font-extrabold uppercase tracking-[.2em] text-sky-700">{new Date().toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long" })} · MERCHANT VIEW</p><h1 className="mt-1 text-[26px] font-extrabold tracking-tight text-[#102B50]">Good to see you, {String(activeMerchant?.shop_name || "merchant").split(" (")[0]}.</h1><p className="mt-1 text-xs text-slate-500">Here is what needs attention before your next supplier payment.</p></div><div className="flex gap-2"><Button variant="secondary" icon="file" onClick={() => choosePage("invoices")}>Review supplier bill</Button><Button icon="zap" onClick={runDecisionCycle} disabled={!apiOnline || cycleRunning}>{cycleRunning ? "Running decision cycle…" : "Run Galla decision cycle"}</Button></div></div>
+
+            <section className="g-hero-grid">
+              <div className="g-hero-main">
+                <div className="relative z-10 max-w-[610px]">
+                  <div className="mb-4 flex flex-wrap items-center gap-2"><span className="g-hero-kicker"><span className="h-1.5 w-1.5 rounded-full bg-[#6EE7C1]"/> RECOVERY-FIRST RECOMMENDATION</span><span className="text-[10px] text-white/50">Synthetic merchant scenario</span></div>
+                  <p className="text-xs font-semibold text-sky-100/75">You may be able to reduce the funding gap without borrowing first.</p>
+                  <div className="mt-1 flex flex-wrap items-baseline gap-x-3 gap-y-1"><span className="text-[42px] font-extrabold tracking-[-.05em] text-white sm:text-[52px]">{money(collect?.recoverable_inflow_inr || overdueStream?.avg_amount_inr || 0)}</span><span className="text-sm font-bold text-[#8FE8D1]">recoverable buyer cash</span></div>
+                  <div className="mt-2 flex flex-wrap gap-4 text-[11px] text-sky-100/80"><span className="inline-flex items-center gap-1.5"><Icon name="clock" size={13}/>{Number(collect?.days_overdue || overdueStream?.days_overdue || 0)} days overdue</span><span className="inline-flex items-center gap-1.5"><Icon name="wallet" size={13}/>{String(collect?.overdue_buyer || overdueStream?.counterparty || "Recurring buyer")}</span></div>
+                  <div className="mt-6 flex flex-wrap gap-2"><Button onClick={() => { prepareReminder(); choosePage("collections"); }} className="!bg-[#B8F4E6] !text-[#053B4D] hover:!bg-white" icon="arrow">Prepare collection reminder</Button><Button variant="quiet" className="!text-white hover:!bg-white/10" onClick={() => choosePage("collections")}>View recovery plan</Button></div>
+                </div>
+                <div className="g-hero-orbit" aria-hidden="true"><div className="g-orbit-ring g-orbit-one"/><div className="g-orbit-ring g-orbit-two"/><div className="g-orbit-core"><span>₹</span><small>GALLA</small></div></div>
+                <div className="absolute bottom-0 right-0 h-32 w-52 rounded-full bg-sky-400/10 blur-3xl"/>
+              </div>
+              <div className="g-hero-side">
+                <div className="flex items-center justify-between"><p className="text-[10px] font-extrabold uppercase tracking-[.16em] text-slate-500">Next obligation</p><Pill tone="amber">Upcoming</Pill></div>
+                <p className="mt-5 text-[26px] font-extrabold tracking-tight text-[#152F50]">{money(upcomingStream?.avg_amount_inr || 0)}</p>
+                <p className="mt-1 text-xs font-bold text-slate-700">{String(upcomingStream?.counterparty || "Supplier payment")}</p>
+                <div className="mt-4 flex items-center gap-2 text-[11px] text-slate-500"><Icon name="clock" size={14}/>{Math.max(0, Number(upcomingStream?.days_until_expected || 0))} days until expected</div>
+                <div className="mt-5 border-t border-slate-100 pt-4"><p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Galla's sequence</p><div className="mt-3 space-y-2.5"><div className="flex items-center gap-2 text-[11px]"><span className="g-step-dot g-step-done"><Icon name="check" size={11}/></span><span className="font-semibold text-slate-700">Find money already owed</span></div><div className="flex items-center gap-2 text-[11px]"><span className="g-step-dot g-step-next">2</span><span className="font-semibold text-slate-700">Verify supplier evidence</span></div><div className="flex items-center gap-2 text-[11px]"><span className="g-step-dot">3</span><span className="text-slate-500">Compare cost before credit</span></div></div></div>
+              </div>
+            </section>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+              <MetricCard label="Safe to spend today" value={money(analysis ? cashflow?.safe_to_spend_today_inr : activeMerchant?.baseline_safe_to_spend_inr)} note={analysis ? `After ${String(cashflow?.stacked_invoice_count || 0)} supplier bill(s) were modelled` : "Baseline view before a bill is loaded"} icon="wallet" tone={analysis && cashflow?.cliff_detected ? "red" : "green"}/>
+              <MetricCard label="Buyer cash overdue" value={money(collect?.recoverable_inflow_inr || 0)} note={collect?.overdue_found ? `${collect.days_overdue} days late · reminder not sent` : "No overdue stream detected"} icon="clock" tone={collect?.overdue_found ? "amber" : "green"}/>
+              <MetricCard label="Potential discount" value={invoice ? money(invoice.early_payment_savings_inr) : "-"} note={invoice ? `${invoice.early_payment_discount_pct}% on ${String(invoice.invoice_no)}` : "Load a supplier bill to calculate"} icon="arrowDown" tone="green"/>
+              <MetricCard label="Modelled working-capital gap" value={analysis ? money(cashflow?.working_capital_gap_inr) : "-"} note={analysis ? `Forecast cliff · ${prettyDate(cashflow?.cliff_date)}` : "Awaiting invoice-backed forecast"} icon="alert" tone={analysis && cashflow?.cliff_detected ? "red" : "blue"}/>
+            </div>
+
+            <div className="grid grid-cols-1 gap-5 xl:grid-cols-[1.25fr_.75fr]">
+              <section className="g-card p-5 sm:p-6">
+                <SectionHeading eyebrow="Decision workflow" title="One merchant problem. A controlled sequence." detail="Each stage reads from the backend and creates evidence for the next." right={<Pill tone={apiOnline ? "green" : "red"}>{apiOnline ? "API HEALTHY" : "API DISCONNECTED"}</Pill>}/>
+                <div className="g-workflow-grid">
+                  {[{n:"01",t:"Recover",d:"Detect the missing buyer inflow and prepare a verified-channel reminder.",state:collect?.overdue_found ? "ACTION AVAILABLE" : "CLEAR",tone:collect?.overdue_found ? "amber" : "green",ico:"wallet"},{n:"02",t:"Forecast",d:"Project P10 / P50 cash positions against the invoice due date.",state:analysis ? "ANALYSIS READY" : "RUN WHEN BILL ADDED",tone:analysis ? "green" : "slate",ico:"activity"},{n:"03",t:"Optimize",d:"Compare supplier discount with lender cost and merchant mandate limits.",state:analysis ? "SCENARIOS READY" : "AWAITING EVIDENCE",tone:analysis ? "blue" : "slate",ico:"sliders"},{n:"04",t:"Control",d:"Create a sandbox payment instruction only after explicit operator approval.",state:instruction ? "PREVIEW CREATED" : "NO EXECUTION",tone:instruction ? "green" : "slate",ico:"shield"}].map((item) => <div key={item.n} className="g-workflow-step"><div className="flex items-center justify-between"><span className="g-step-number">{item.n}</span><Pill tone={item.tone as any}>{item.state}</Pill></div><div className="mt-4 flex items-center gap-2.5"><span className="g-workflow-icon"><Icon name={item.ico} size={16}/></span><h3 className="text-sm font-extrabold text-[#183456]">{item.t}</h3></div><p className="mt-2 text-[11px] leading-5 text-slate-500">{item.d}</p></div>)}
+                </div>
+                <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[#F5F8FC] p-3.5"><div><p className="text-xs font-bold text-[#183456]">Start with evidence, not an application form.</p><p className="mt-1 text-[10px] text-slate-500">The sample GST invoice is bundled and can be analysed locally.</p></div><Button onClick={loadSampleInvoice} disabled={loading || !apiOnline} icon="file">{loading ? "Analysing…" : "Analyse sample supplier bill"}</Button></div>
+              </section>
+
+              <section className="g-card p-5 sm:p-6">
+                <SectionHeading eyebrow="Attention queue" title="What needs a decision" detail="Ranked by cash impact and time sensitivity."/>
+                <div className="space-y-3">
+                  <div className="g-attention-row"><span className="g-attention-icon bg-amber-50 text-amber-700"><Icon name="clock"/></span><div className="min-w-0 flex-1"><p className="truncate text-xs font-bold text-[#193452]">{String(collect?.overdue_buyer || "Recurring buyer")}</p><p className="mt-1 text-[10px] text-slate-500">Buyer inflow · {Number(collect?.days_overdue || 0)} days overdue</p></div><strong className="text-xs text-amber-700">{money(collect?.recoverable_inflow_inr)}</strong></div>
+                  <div className="g-attention-row"><span className="g-attention-icon bg-sky-50 text-sky-700"><Icon name="file"/></span><div className="min-w-0 flex-1"><p className="truncate text-xs font-bold text-[#193452]">Supplier invoice evidence</p><p className="mt-1 text-[10px] text-slate-500">{invoice ? `${String(invoice.invoice_no)} · due ${prettyDate(invoice.due_date)}` : "Not analysed in this session"}</p></div><button onClick={() => choosePage("invoices")} className="text-[10px] font-extrabold text-sky-700">{invoice ? "Review" : "Add bill"}</button></div>
+                  <div className="g-attention-row"><span className="g-attention-icon bg-emerald-50 text-emerald-700"><Icon name="shield"/></span><div className="min-w-0 flex-1"><p className="truncate text-xs font-bold text-[#193452]">Mandate & approval boundary</p><p className="mt-1 text-[10px] text-slate-500">Merchant-scoped policy · explicit confirmation</p></div><button onClick={() => choosePage("automation")} className="text-[10px] font-extrabold text-sky-700">Inspect</button></div>
+                </div>
+                <div className="mt-5 rounded-xl border border-slate-100 bg-slate-50 p-3.5"><div className="flex items-center justify-between"><p className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">Decision cycle</p><span className="text-[10px] text-slate-400">3 backend cases</span></div><p className="mt-2 text-xs font-bold text-[#193452]">See why Galla proceeds, blocks duplicates and rejects invalid supplier evidence.</p><Button onClick={runDecisionCycle} disabled={cycleRunning || !apiOnline} className="mt-3 w-full" icon="zap">{cycleRunning ? "Executing backend workflow…" : "Run 3-case decision cycle"}</Button></div>
+              </section>
+            </div>
+
+            {cycle && <CycleResults cycle={cycle}/>}
+            {analysis && <section className="g-card p-5"><SectionHeading eyebrow="Latest forecast" title="14-day cash trajectory" detail="Invoice-backed scenario from the forecasting API." right={<Button variant="secondary" onClick={() => choosePage("invoices")}>Open analysis</Button>}/><CashflowFanChart days={forecastDays as any} cliffDate={cashflow?.cliff_date || null} stackedCount={Number(cashflow?.stacked_invoice_count || 1)}/></section>}
+            <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-[10px] text-slate-400"><span>Galla is an independent prototype concept; not an official Paytm service.</span><span>Demo data · no real settlement, lending or payment execution</span></div>
+          </div>}
+
+          {page === "collections" && <div className="space-y-5">
+            <SectionHeading eyebrow="Recovery before credit" title="Turn a missing inflow into an action" detail="Detect recurring buyer payments that have not arrived. Prepare a message for an approved channel; do not assume a reminder was sent or money was received." right={<Pill tone="amber">PREVIEW ONLY</Pill>}/>
+            <div className="grid grid-cols-1 gap-5 xl:grid-cols-[1fr_360px]">
+              <section className="g-card overflow-hidden">
+                <div className="border-b border-slate-100 bg-[#FBFCFE] px-5 py-4"><p className="text-[10px] font-extrabold uppercase tracking-[.16em] text-sky-700">Missing expected inflow</p><div className="mt-2 flex flex-wrap items-end justify-between gap-3"><div><h3 className="text-lg font-extrabold text-[#142F51]">{String(collect?.overdue_buyer || overdueStream?.counterparty || "No overdue counterparty")}</h3><p className="mt-1 text-xs text-slate-500">Recurring B2B inflow · cadence heuristic · synthetic history</p></div><p className="text-[28px] font-extrabold tracking-tight text-[#142F51]">{money(collect?.recoverable_inflow_inr)}</p></div></div>
+                <div className="grid grid-cols-2 gap-3 p-5 sm:grid-cols-4"><div><p className="g-mini-label">Days overdue</p><p className="g-mini-value">{Number(collect?.days_overdue || 0)} days</p></div><div><p className="g-mini-label">Before recovery gap</p><p className="g-mini-value">{money(collect?.gap_before_recovery_inr)}</p></div><div><p className="g-mini-label">After recovery gap</p><p className="g-mini-value">{money(collect?.gap_after_recovery_inr)}</p></div><div><p className="g-mini-label">Loan avoided?</p><p className="g-mini-value">{collect?.loan_completely_avoided ? "Potentially" : "Not fully"}</p></div></div>
+                <div className="mx-5 mb-5 rounded-xl border border-emerald-100 bg-emerald-50/70 p-4"><div className="flex items-start gap-3"><span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white text-emerald-700"><Icon name="spark"/></span><div><p className="text-xs font-extrabold text-emerald-900">Recovery-first recommendation</p><p className="mt-1 text-xs leading-5 text-emerald-900/80">A successful collection could reduce the modeled funding gap by {money(collect?.recoverable_inflow_inr)}. The gap may remain; Galla must recalculate after a verified payment event.</p></div></div></div>
+                <div className="flex flex-wrap gap-2 border-t border-slate-100 px-5 py-4"><Button onClick={prepareReminder} icon="file">Prepare buyer reminder</Button><Button variant="secondary" onClick={() => copyText(String(collect?.upi_payment_uri_preview || ""), "Payment URI preview")} icon="copy">Copy payment URI preview</Button></div>
+              </section>
+              <section className="g-card p-5"><p className="text-[10px] font-extrabold uppercase tracking-[.16em] text-slate-500">Payment reference</p><h3 className="mt-2 text-sm font-extrabold text-[#193452]">UPI payment URI preview</h3><div className="mt-3 break-all rounded-xl bg-slate-50 p-3 font-mono text-[10px] leading-5 text-slate-600">{String(collect?.upi_payment_uri_preview || "No URI preview available")}</div><div className="mt-4 space-y-2 text-[10px] leading-5 text-slate-500"><p><b className="text-slate-700">Not verified:</b> the recipient VPA and amount have not been validated by a payment rail.</p><p><b className="text-slate-700">Not sent:</b> no WhatsApp template or payment request was dispatched by this screen.</p><p><b className="text-slate-700">Not received:</b> only a verified partner callback should update settlement status.</p></div></section>
+            </div>
+            <section className="g-card p-5"><SectionHeading eyebrow="Counterparty monitor" title="Observed recurring streams" detail="The backend marks expected inflows and outflows independently."/><div className="overflow-x-auto"><table className="g-table"><thead><tr><th>Counterparty</th><th>Direction</th><th>Typical amount</th><th>Cadence</th><th>Status</th></tr></thead><tbody>{streams.map((s, i) => <tr key={`${s.counterparty}-${i}`}><td className="font-bold text-[#1B3658]">{String(s.counterparty)}</td><td>{String(s.direction)}</td><td>{money(s.avg_amount_inr)}</td><td>Every {String(s.cadence_days_mean)} days</td><td><Pill tone={s.status === "MISSING_EXPECTED_INFLOW" ? "amber" : "green"}>{String(s.status).replace(/_/g, " ")}</Pill></td></tr>)}</tbody></table></div></section>
+          </div>}
+
+          {page === "invoices" && <div className="space-y-5">
+            <SectionHeading eyebrow="Evidence-led supplier finance" title="Understand the bill before choosing finance" detail="Extract the invoice, validate the supplier identity, forecast the due-date cash position and compare any illustrative credit cost." right={analysis && <Pill tone="green">ANALYSIS READY</Pill>}/>
+            <section className="g-card p-5 sm:p-6"><div className="grid grid-cols-1 gap-5 lg:grid-cols-[1fr_320px]">
+              <div><p className="text-xs font-extrabold text-[#193452]">Add a supplier invoice</p><p className="mt-1 text-[11px] text-slate-500">PDF is parsed by the backend. CSV merchant history is available in the demo API separately.</p><label className="g-dropzone mt-4"><input type="file" accept="application/pdf,.pdf" className="sr-only" onChange={(e) => { const f = e.target.files?.[0]; if (f) runInvoice(f); e.currentTarget.value = ""; }}/><span className="g-upload-icon"><Icon name="upload" size={22}/></span><span className="text-sm font-bold text-[#193452]">Drop a GST invoice here or browse files</span><span className="text-[10px] text-slate-500">PDF · local demo processing · max file size enforced by API</span></label><div className="mt-3 flex flex-wrap items-center gap-2"><Button onClick={loadSampleInvoice} disabled={loading || !apiOnline} icon="spark">{loading ? "Processing invoice…" : "Load demo pharmacy invoice"}</Button><span className="text-[10px] text-slate-400">Bundled fixture · synthetic supplier data</span></div>{uploadName && <p className="mt-3 text-[10px] font-semibold text-slate-500">Most recent file: {uploadName}</p>}</div>
+              <div className="rounded-xl bg-[#F6F8FC] p-4"><p className="text-[10px] font-extrabold uppercase tracking-[.15em] text-slate-500">What the pipeline checks</p><div className="mt-3 space-y-3">{[{t:"GSTIN format + checksum",d:"Indian GSTIN Mod-36 validation"},{t:"Duplicate financing",d:"SHA-256 invoice fingerprint"},{t:"Cash cliff",d:"14-day P10 / P50 projection"},{t:"Net benefit",d:"Discount less total credit cost"}].map((x, i) => <div key={x.t} className="flex gap-2.5"><span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-white text-[10px] font-extrabold text-sky-700">{i + 1}</span><div><p className="text-[11px] font-bold text-[#203B5D]">{x.t}</p><p className="mt-0.5 text-[10px] text-slate-500">{x.d}</p></div></div>)}</div></div>
+            </div></section>
+            {analysis && invoice && <>
+              <section className="g-card p-5"><div className="flex flex-wrap items-start justify-between gap-3"><div><p className="text-[10px] font-extrabold uppercase tracking-[.15em] text-sky-700">Extracted supplier document</p><h3 className="mt-1 text-lg font-extrabold text-[#173252]">{String(invoice.supplier_name)}</h3><p className="mt-1 text-[11px] text-slate-500">Invoice {String(invoice.invoice_no)} · dated {prettyDate(invoice.invoice_date)} · due {prettyDate(invoice.due_date)}</p></div><Pill tone={invoice.gstin_validation?.fully_valid && !invoice.deduplication?.duplicate_detected ? "green" : "red"}>{invoice.deduplication?.duplicate_detected ? "DUPLICATE INVOICE" : invoice.gstin_validation?.fully_valid ? "GSTIN CHECK PASSED" : "VERIFY SUPPLIER"}</Pill></div>
+                <div className="mt-5 grid grid-cols-2 gap-4 md:grid-cols-5"><div><p className="g-mini-label">Invoice total</p><p className="g-mini-value">{money(invoice.amount_inr)}</p></div><div><p className="g-mini-label">Supplier GSTIN</p><p className="g-mini-value text-xs">{String(invoice.supplier_gstin)}</p></div><div><p className="g-mini-label">Discount window</p><p className="g-mini-value">{Number(invoice.early_payment_window_days)} days</p></div><div><p className="g-mini-label">Cash discount</p><p className="g-mini-value text-emerald-700">{money(invoice.early_payment_savings_inr)}</p></div><div><p className="g-mini-label">Due in</p><p className="g-mini-value">{Number(invoice.days_until_due)} days</p></div></div>
+              </section>
+              <div className="grid grid-cols-1 gap-5 xl:grid-cols-[1.1fr_.9fr]"><section className="g-card p-5"><SectionHeading eyebrow="Cashflow forecast" title="The bill creates a future cash gap" detail="Forecast band reflects uncertainty; it is not a guaranteed bank balance."/><div className="grid grid-cols-2 gap-3"><div className="rounded-xl bg-rose-50 p-3"><p className="g-mini-label !text-rose-700">Modeled working-capital gap</p><p className="mt-1 text-xl font-extrabold text-rose-800">{money(cashflow?.working_capital_gap_inr)}</p></div><div className="rounded-xl bg-slate-50 p-3"><p className="g-mini-label">Safe-to-spend today</p><p className="mt-1 text-xl font-extrabold text-[#173252]">{money(cashflow?.safe_to_spend_today_inr)}</p></div></div><div className="mt-4"><CashflowFanChart days={forecastDays as any} cliffDate={cashflow?.cliff_date || null} stackedCount={Number(cashflow?.stacked_invoice_count || 1)}/></div></section>
+                <section className="g-card p-5"><SectionHeading eyebrow="Funding economics" title="Compare the cost, not just the limit" detail="Illustrative lender scenarios generated from synthetic underwriting inputs."/><div className="space-y-2">{offerScenarios.map((o, i) => <button key={String(o.lender_re_name)} onClick={() => setSelectedOffer(i)} className={`g-offer-row w-full text-left ${selectedOffer === i ? "g-offer-selected" : ""}`}><div className="flex items-center justify-between gap-2"><span className="text-xs font-extrabold text-[#183555]">{String(o.lender_re_name)}</span><span className={`h-4 w-4 rounded-full border flex items-center justify-center ${selectedOffer === i ? "border-sky-600" : "border-slate-300"}`}>{selectedOffer === i && <span className="h-2 w-2 rounded-full bg-sky-600"/>}</span></div><div className="mt-2 grid grid-cols-3 gap-2"><div><p className="g-mini-label">Credit cost</p><p className="text-xs font-bold text-slate-700">{money(o.total_credit_cost_inr)}</p></div><div><p className="g-mini-label">Discount saved</p><p className="text-xs font-bold text-emerald-700">{money(o.early_discount_savings_inr)}</p></div><div><p className="g-mini-label">Net benefit</p><p className={`text-xs font-extrabold ${Number(o.net_merchant_profit_inr) > 0 ? "text-emerald-700" : "text-rose-700"}`}>{money(o.net_merchant_profit_inr)}</p></div></div></button>)}</div>
+                  {selectedOfferData && <div className="mt-4 rounded-xl bg-[#F2F7FC] p-3.5"><div className="flex items-center justify-between"><p className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">Selected scenario</p><Pill tone="blue">ILLUSTRATIVE</Pill></div><div className="mt-2 flex items-end justify-between"><div><p className="text-[10px] text-slate-500">Modeled drawdown</p><p className="text-lg font-extrabold text-[#173252]">{money(selectedOfferData.sanctioned_drawdown_inr)}</p></div><div className="text-right"><p className="text-[10px] text-slate-500">All-in APR (scenario)</p><p className="text-sm font-extrabold text-[#173252]">{Number(selectedOfferData.kfs_all_in_apr_pct).toFixed(2)}%</p></div></div><Button onClick={createSandboxInstruction} disabled={loading || invoice.deduplication?.duplicate_detected || !invoice.gstin_validation?.fully_valid} className="mt-3 w-full" icon="shield">{loading ? "Creating preview…" : "Create sandbox supplier instruction"}</Button><p className="mt-2 text-[9px] leading-4 text-slate-500">This creates a demo instruction and KFS data preview only. It is not lender sanction, a statutory KFS or a payment transfer.</p></div>}
+                </section></div>
+              {instruction && <section className="g-card border-emerald-200 p-5"><div className="flex flex-wrap items-center justify-between gap-3"><div><Pill tone="green">SANDBOX INSTRUCTION CREATED</Pill><h3 className="mt-2 text-base font-extrabold text-[#173252]">{String(instruction.loan_id || instruction.disbursal?.loan_id || "Instruction recorded")}</h3><p className="mt-1 text-xs text-slate-500">{String(instruction.status || instruction.disbursal?.status || "Created")}</p></div><div className="text-right"><p className="text-[10px] text-slate-500">Real funds moved</p><p className="text-sm font-extrabold text-emerald-700">No</p></div></div><p className="mt-3 text-xs text-slate-600">{String(instruction.next_step || instruction.disbursal?.next_step || "A regulated lender must approve and execute through its contracted payment rail.")}</p></section>}
+            </>}
+          </div>}
+
+          {page === "settlement" && <div className="space-y-5"><SectionHeading eyebrow="Merchant protection" title="Repayment should adapt to real collections" detail="Explore a partner-bank settlement allocation and compare a rigid instalment with a flexible collection-linked sweep."/><SplitSettlementAndMdrPanel merchantId={selectedId}/></div>}
+          {page === "automation" && <div className="space-y-5"><SectionHeading eyebrow="Merchant-controlled automation" title="A mandate is a boundary, not a blank cheque" detail="Change the amount, profit and settlement-sweep limits; then run a transparent 3-case decision workflow."/><AutopilotDaemonPanel merchantId={selectedId} onExecuted={() => loadDashboard(selectedId)}/></div>}
+          {page === "engineering" && <div className="space-y-5"><SectionHeading eyebrow="Production engineering evidence" title="Reliability is part of the product" detail="Explore the operational controls that protect money movement: idempotency, retries, compensating actions, concurrency and signed callbacks."/><SystemsArchitectureLab merchantId={selectedId}/></div>}
+          {page === "governance" && <div className="space-y-5"><SectionHeading eyebrow="Trust, risk and data operations" title="Make the controls visible and testable" detail="Upload merchant evidence, inspect purpose-specific consent, stress the model and verify the local audit proof."/><TrustAndRiskPanel merchantId={selectedId} openingCash={openingCash} loanId={String(instruction?.loan_id || instruction?.disbursal?.loan_id || "")} onMerchantAdded={(mid) => loadDashboard(mid)}/></div>}
+
+          <footer className="mt-8 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/80 py-4 text-[10px] text-slate-400"><span>Galla · Evidence-first merchant treasury prototype</span><span>Sandbox only · No real funds moved · External integrations not connected</span></footer>
+        </main>
       </div>
 
-      <ErrorBoundary>
-      <main className="flex-1 max-w-6xl w-full mx-auto px-4 py-6 space-y-5">
-        {errorMsg && (
-          <div className="rounded-xl bg-red-50 border border-red-200 px-4 py-3 text-xs font-bold text-[#D92D20]">
-            {errorMsg}
-          </div>
-        )}
-
-        {/* TAB 1: OVERVIEW & AUTOPILOT (Zero Clutter, Immediate USP!) */}
-        {tab === "AUTOPILOT" && activeMerchant && (
-          <div className="space-y-5">
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-              <div className="rounded-2xl bg-white border border-slate-200 p-4">
-                <p className="text-[11px] font-bold uppercase text-slate-500">Opening Soundbox Cash</p>
-                <div className="mt-1 flex items-center gap-1">
-                  <span className="text-lg font-extrabold text-[#002970]">Rs.</span>
-                  <input
-                    type="number"
-                    value={openingCash}
-                    onChange={(e) => setOpeningCash(Math.max(0, Number(e.target.value)))}
-                    className="w-28 text-xl font-extrabold text-[#002970] border-b border-slate-300 focus:outline-none"
-                  />
-                </div>
-              </div>
-              <div className="rounded-2xl bg-white border border-slate-200 p-4">
-                <p className="text-[11px] font-bold uppercase text-slate-500">Aaj Ka Safe-to-Spend</p>
-                <p className={`mt-1 text-2xl font-extrabold font-mono ${cliff?.cliff_detected ? "text-[#D92D20]" : "text-[#00B976]"}`}>
-                  Rs.{Number(cliff ? cliff.safe_to_spend_today_inr : activeMerchant.baseline_safe_to_spend_inr).toLocaleString("en-IN")}
-                </p>
-              </div>
-              <div className="rounded-2xl bg-white border border-slate-200 p-4">
-                <p className="text-[11px] font-bold uppercase text-slate-500">
-                  Pre-Approved Line {Boolean(activeUw?.cold_start_cap_applied) ? "(Cold-Start 50%)" : ""}
-                </p>
-                <p className="mt-1 text-2xl font-extrabold font-mono text-[#002970]">
-                  Rs.{Number(activeUw?.pre_approved_limit_inr || 0).toLocaleString("en-IN")}
-                </p>
-              </div>
-              <div className="rounded-2xl bg-white border border-slate-200 p-4">
-                <p className="text-[11px] font-bold uppercase text-slate-500">Verified Paytm P2M Share</p>
-                <p className="mt-1 text-2xl font-extrabold font-mono text-[#0284C7]">
-                  {(Number(activeMerchant.p2m_share || 0) * 100).toFixed(1)}%
-                </p>
-              </div>
-            </div>
-
-            {Boolean(analysis?.soundbox_morning_brief || activeMerchant.soundbox_morning_brief) && (
-              <div className="rounded-2xl bg-[#EEF7FD] border border-[#BAE6FD] px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-start gap-3">
-                  <span className="mt-0.5 px-2.5 py-1 rounded-lg bg-[#002970] text-white font-mono text-[10px] font-extrabold uppercase">
-                    AI Soundbox Brief
-                  </span>
-                  <p className="text-xs sm:text-sm font-semibold text-[#002970]">
-                    {String(((analysis?.soundbox_morning_brief || activeMerchant.soundbox_morning_brief) as Record<string, unknown>).hinglish_brief)}
-                  </p>
-                </div>
-                <span className="text-[11px] font-mono font-bold text-[#0284C7]">1.64 Cr Counter OS</span>
-              </div>
-            )}
-
-            <AutopilotDaemonPanel merchantId={selectedId} onExecuted={loadCore} />
-          </div>
-        )}
-
-        {/* TAB 2: SUPPLIER BILLS, 14-DAY CONFORMAL CLIFF & RBI PARA 6 CREDIT */}
-        {tab === "BILLS" && activeMerchant && (
-          <div className="space-y-5">
-            <div className="rounded-2xl bg-white border border-slate-200 p-5 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <p className="text-xs font-bold uppercase tracking-wider text-[#0284C7]">Real Raw Artifact Ingestion (PDF / Hinglish WhatsApp / Custom CSV)</p>
-                  <h2 className="text-base font-extrabold text-[#002970]">Wholesale GST Invoice Forensics &amp; Cash-Discount Hunter</h2>
-                </div>
-                {telemetry && (
-                  <span className="font-mono text-[11px] font-bold px-2.5 py-1 rounded-full bg-emerald-50 text-[#065F46] border border-emerald-200">
-                    Parse {String(telemetry.pdf_parse_ms)}ms | ML {String(telemetry.ml_inference_ms)}ms | LLM Calls: 0
-                  </span>
-                )}
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
-                <div className="md:col-span-8 rounded-xl bg-[#F5F7FA] border border-dashed border-slate-300 p-4 space-y-3">
-                  <div className="flex flex-wrap items-center gap-3">
-                    <input
-                      type="file"
-                      accept="application/pdf"
-                      onChange={(e) => {
-                        const f = e.target.files?.[0];
-                        if (f) runInvoiceAnalysis(f);
-                      }}
-                      className="text-xs text-slate-600 file:mr-3 file:py-2 file:px-3.5 file:rounded-xl file:border-0 file:bg-[#002970] file:text-white file:font-bold"
-                    />
-                    <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700">
-                      <input type="checkbox" checked={stackMode} onChange={(e) => setStackMode(e.target.checked)} />
-                      Stack multiple invoices
-                    </label>
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    <button type="button" disabled={loading} onClick={async () => runInvoiceAnalysis(await fetchFixtureFile("01_metro_pharma_gst_invoice.pdf"))} className="px-3 py-1.5 rounded-lg bg-[#00BAF2] text-white text-xs font-bold">
-                      Metro Pharma PDF (Rs.1.69L, 2% Disc)
-                    </button>
-                    <button type="button" disabled={loading} onClick={async () => runInvoiceAnalysis(await fetchFixtureFile("02_apex_electronics_gst_invoice.pdf"))} className="px-3 py-1.5 rounded-lg bg-white text-[#002970] text-xs font-bold border border-slate-300">
-                      Apex Electronics PDF (Rs.1.89L)
-                    </button>
-                    <button type="button" disabled={loading || !lastFile} onClick={() => lastFile && runInvoiceAnalysis(lastFile, false)} className="px-3 py-1.5 rounded-lg bg-red-50 text-[#D92D20] text-xs font-bold border border-red-200 disabled:opacity-40">
-                      Re-Upload Same PDF (SHA-256 Block)
-                    </button>
-                  </div>
-                </div>
-
-                <div className="md:col-span-4 rounded-xl bg-[#F8FAFC] border border-slate-200 p-4 space-y-2">
-                  <p className="text-xs font-bold text-[#002970]">Upload Custom Shop CSV</p>
-                  <p className="text-[11px] text-slate-500">Supports 14-day cold-start stores with automatic 50% cap.</p>
-                  <input
-                    type="file"
-                    accept=".csv,text/csv"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      if (f) handleUploadCustomCsv(f);
-                    }}
-                    className="block w-full text-xs text-slate-600 file:mr-2 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-[#EEF7FD] file:text-[#002970] file:font-bold"
-                  />
-                </div>
-              </div>
-
-              <div className="rounded-xl bg-[#F8FAFC] border border-slate-200 p-3.5 flex flex-col sm:flex-row gap-2.5 items-stretch sm:items-center">
-                <input
-                  value={waInput}
-                  onChange={(e) => setWaInput(e.target.value)}
-                  className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-[#102A43]"
-                />
-                <button
-                  type="button"
-                  disabled={loading}
-                  onClick={async () => {
-                    setLoading(true);
-                    setErrorMsg("");
-                    try {
-                      setAnalysis(await analyzeWhatsAppBill(selectedId, openingCash, waInput));
-                      setDisbursalRes(null);
-                      setCoolingOffRes(null);
-                    } catch (err) {
-                      setErrorMsg(err instanceof Error ? err.message : "WhatsApp parse failed");
-                    } finally {
-                      setLoading(false);
-                    }
-                  }}
-                  className="px-4 py-2 rounded-lg bg-[#002970] text-white text-xs font-bold whitespace-nowrap"
-                >
-                  Parse Hinglish WhatsApp Bill
-                </button>
-              </div>
-
-              {inv && (
-                <div className={`rounded-xl border p-4 text-xs grid grid-cols-1 md:grid-cols-4 gap-3 ${
-                  (inv.deduplication as Record<string, unknown>)?.duplicate_detected ? "bg-red-50 border-red-300" : "bg-[#F8FAFC] border-slate-200"
-                }`}>
-                  <div>
-                    <p className="text-slate-500 font-semibold">Supplier &amp; Mod-36 GSTIN</p>
-                    <p className="font-bold text-[#002970] mt-0.5">{String(inv.supplier_name)}</p>
-                    <p className={`font-mono text-[11px] font-bold ${(inv.gstin_validation as Record<string, unknown>)?.valid_mod36_checksum ? "text-[#0F766E]" : "text-[#D92D20]"}`}>
-                      {String(inv.supplier_gstin)} ({(inv.gstin_validation as Record<string, unknown>)?.valid_mod36_checksum ? "Mod-36 OK" : "MOD-36 INVALID"})
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-slate-500 font-semibold">Invoice Total &amp; Due Date</p>
-                    <p className="font-mono font-extrabold text-sm text-[#002970] mt-0.5">Rs.{Number(inv.amount_inr).toLocaleString("en-IN")}</p>
-                    <p className="font-mono text-[11px] text-slate-600">Due: {String(inv.due_date)}</p>
-                  </div>
-                  <div>
-                    <p className="text-slate-500 font-semibold">Early Cash-Discount Savings</p>
-                    <p className="font-mono font-extrabold text-sm text-[#00B976] mt-0.5">
-                      Rs.{Number(inv.early_payment_savings_inr).toLocaleString("en-IN")} ({String(inv.early_payment_discount_pct)}%)
-                    </p>
-                    <p className="text-[11px] text-slate-600">Within {String(inv.early_payment_window_days)} days</p>
-                  </div>
-                  <div>
-                    <p className="text-slate-500 font-semibold">SHA-256 Duplicate Guard</p>
-                    <p className={`font-extrabold mt-0.5 ${(inv.deduplication as Record<string, unknown>)?.duplicate_detected ? "text-[#D92D20]" : "text-[#0F766E]"}`}>
-                      {String((inv.deduplication as Record<string, unknown>)?.reason)}
-                    </p>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {cliff && (
-              <CashflowFanChart
-                days={(cliff.forecast_14d as Array<{
-                  date: string; day_offset: number; p10_inflow_inr: number; p50_inflow_inr: number;
-                  p90_inflow_inr: number; payable_due_inr: number; projected_p10_balance_inr: number; projected_p50_balance_inr: number;
-                }>) || []}
-                cliffDate={(cliff.cliff_date as string) || null}
-                stackedCount={Number(cliff.stacked_invoice_count || 1)}
-              />
-            )}
-
-            {disbursalRes && (
-              <div className="rounded-2xl bg-emerald-50 border-2 border-emerald-300 p-5 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <p className="text-xs font-extrabold uppercase text-[#065F46]">Direct-to-Supplier End-Use Disbursal Executed (Zero LSP Pool)</p>
-                    <h3 className="text-base font-extrabold text-[#002970]">
-                      Loan {String((disbursalRes.disbursal as Record<string, unknown>).loan_id)} · Rs.
-                      {Number((disbursalRes.disbursal as Record<string, unknown>).sanctioned_drawdown_inr).toLocaleString("en-IN")} paid to{" "}
-                      {String((disbursalRes.disbursal as Record<string, unknown>).supplier_name)}
-                    </h3>
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    <a href={`${API_BASE}${String(disbursalRes.kfs_pdf_url)}`} target="_blank" rel="noreferrer" className="px-4 py-2 rounded-xl bg-[#002970] text-white text-xs font-bold">
-                      Download Signed RBI KFS PDF
-                    </a>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const lid = String((disbursalRes.disbursal as Record<string, unknown>).loan_id);
-                        setCoolingOffRes(await exerciseCoolingOffExit(lid, 1));
-                        setDlgDisclosure(await fetchSignedDlgDisclosure());
-                      }}
-                      className="px-4 py-2 rounded-xl bg-white border border-slate-300 text-[#002970] text-xs font-bold"
-                    >
-                      Exercise 3-Day Penalty-Free Cooling-Off Exit
-                    </button>
-                  </div>
-                </div>
-                {coolingOffRes && (
-                  <p className="text-xs font-bold text-[#065F46] bg-white rounded-lg border border-emerald-200 p-3">
-                    Cooling-Off Exit Confirmed (Rs.0 Penalty): 1-day pro-rata interest = Rs.
-                    {String((coolingOffRes.cooling_off_calculation as Record<string, unknown>).proportionate_interest_inr)} | Total Exit Payoff = Rs.
-                    {Number((coolingOffRes.cooling_off_calculation as Record<string, unknown>).total_exit_payoff_inr).toLocaleString("en-IN")}
-                  </p>
-                )}
-              </div>
-            )}
-
-            {offers.length > 0 && (
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-                <div className="lg:col-span-7 rounded-2xl bg-white border border-slate-200 p-5 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-base font-extrabold text-[#002970]">RBI Para 6 Unbiased Multi-Lender KFS Marketplace</h3>
-                    <span className="font-mono text-xs font-bold text-[#D92D20] bg-red-50 px-2.5 py-1 rounded-lg border border-red-200">
-                      Gap: Rs.{Number(cliff?.working_capital_gap_inr || 0).toLocaleString("en-IN")}
-                    </span>
-                  </div>
-                  <div className="space-y-2.5">
-                    {offers.map((o) => (
-                      <div key={String(o.lender_re_name)} className="rounded-xl border border-slate-200 p-3.5 flex flex-wrap items-center justify-between gap-3">
-                        <div>
-                          <p className="text-sm font-bold text-[#002970]">{String(o.lender_re_name)}</p>
-                          <p className="text-[11px] text-slate-600 font-mono">
-                            KFS APR: {String(o.kfs_all_in_apr_pct)}% | Flex-EDI: {String(o.optimal_flex_sweep_pct)}% | Cooling-Off: {String(o.cooling_off_period_days)}d
-                          </p>
-                        </div>
-                        <div className="flex items-center gap-3">
-                          <div className="text-right">
-                            <p className="text-[11px] text-slate-500">14d Cost: Rs.{Number(o.total_credit_cost_inr).toLocaleString("en-IN")}</p>
-                            <p className={`font-mono text-sm font-extrabold ${Number(o.net_merchant_profit_inr) >= 0 ? "text-[#00B976]" : "text-slate-700"}`}>
-                              Net: {Number(o.net_merchant_profit_inr) >= 0 ? "+" : ""}Rs.{Number(o.net_merchant_profit_inr).toLocaleString("en-IN")}
-                            </p>
-                          </div>
-                          <button
-                            type="button"
-                            disabled={loading || !Boolean(inv?.direct_to_supplier_disbursal_eligible)}
-                            onClick={() => handleDisburseOffer(o)}
-                            className="px-3.5 py-2 rounded-xl bg-[#00BAF2] hover:bg-[#00A2D6] text-white text-xs font-bold disabled:opacity-40"
-                          >
-                            Pay Supplier
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-
-                {shield && (
-                  <div className="lg:col-span-5 rounded-2xl bg-white border border-slate-200 p-5 space-y-3">
-                    <h3 className="text-base font-extrabold text-[#002970]">Flex-EDI Slow-Day Shield vs. Rigid Flat EDI</h3>
-                    <div className="max-h-56 overflow-y-auto rounded-xl border border-slate-200">
-                      <table className="w-full text-xs">
-                        <thead className="bg-[#002970] text-white">
-                          <tr>
-                            <th className="p-2 text-left">Day</th>
-                            <th className="p-2 text-right">Sales</th>
-                            <th className="p-2 text-right">Rigid EDI</th>
-                            <th className="p-2 text-right">Galla Flex</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {((shield.schedule_preview as Array<Record<string, unknown>>) || []).slice(0, 8).map((row) => (
-                            <tr key={String(row.day)} className={`border-t border-slate-200 ${row.slow_day_shield_active ? "bg-emerald-50 font-bold" : ""}`}>
-                              <td className="p-2 font-mono">D{String(row.day)}</td>
-                              <td className="p-2 text-right font-mono">Rs.{Number(row.daily_sales_inr).toLocaleString("en-IN")}</td>
-                              <td className="p-2 text-right font-mono text-[#D92D20]">Rs.{Number(row.rigid_edi_deducted_inr).toLocaleString("en-IN")}</td>
-                              <td className="p-2 text-right font-mono text-[#00B976]">
-                                {row.slow_day_shield_active ? "Rs.0 (SHIELDED)" : `Rs.${Number(row.flex_sweep_deducted_inr).toLocaleString("en-IN")}`}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* TAB 5: DISTRIBUTED SYSTEMS & INFRASTRUCTURE LAB */}
-        {tab === "SYS_LAB" && <SystemsArchitectureLab merchantId={selectedId} />}
-
-        {/* TAB 3: SPLIT SETTLEMENT, NPCI MDR ARBITRAGE & ULI GATEWAY */}
-        {tab === "SETTLEMENT" && <SplitSettlementAndMdrPanel merchantId={selectedId} />}
-
-        {/* TAB 4: PRINCIPAL ENGINEER RISK, DLG & PAYTM P&L LAB */}
-        {tab === "RISK_LAB" && (
-          <div className="space-y-5">
-            {/* Paytm Annual P&L Rollup Calculator */}
-            <div className="rounded-2xl bg-[#002970] text-white p-6 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <p className="text-xs font-bold uppercase tracking-wider text-[#7DD3FC]">Paytm Q2 FY27 Boardroom P&amp;L Rollup (1.64 Cr Soundboxes · 38L Addressable)</p>
-                  <h2 className="text-lg font-extrabold">Illustrative 12-24 Month Capital-Light Distribution Upside</h2>
-                </div>
-                <span className="font-mono text-xs px-2.5 py-1 rounded-full bg-white/10">Zero New NBFC Licence</span>
-              </div>
-              <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-center">
-                <div className="md:col-span-6 space-y-3 text-xs">
-                  <div>
-                    <div className="flex justify-between font-bold">
-                      <span>Eligible Storefront Adoption (of 38L &gt;= Rs.1.5L/mo Soundboxes)</span>
-                      <span className="font-mono text-[#7DD3FC]">{adoptionPct}%</span>
-                    </div>
-                    <input type="range" min={5} max={20} step={1} value={adoptionPct} onChange={(e) => setAdoptionPct(Number(e.target.value))} className="w-full" />
-                  </div>
-                  <div>
-                    <div className="flex justify-between font-bold">
-                      <span>Avg Monthly Invoice Credit Turn per Store</span>
-                      <span className="font-mono text-[#7DD3FC]">Rs.{monthlyTurnInr.toLocaleString("en-IN")}</span>
-                    </div>
-                    <input type="range" min={60000} max={200000} step={10000} value={monthlyTurnInr} onChange={(e) => setMonthlyTurnInr(Number(e.target.value))} className="w-full" />
-                  </div>
-                </div>
-                <div className="md:col-span-6 grid grid-cols-3 gap-3 text-center">
-                  <div className="rounded-xl bg-white/10 p-3">
-                    <p className="text-[10px] uppercase text-sky-200">Active Credit Stores</p>
-                    <p className="font-mono text-lg font-extrabold">{(activeCreditStores / 1e5).toFixed(2)} L</p>
-                  </div>
-                  <div className="rounded-xl bg-white/10 p-3">
-                    <p className="text-[10px] uppercase text-sky-200">Annual Disbursed</p>
-                    <p className="font-mono text-lg font-extrabold">Rs.{annualDisbursedCr.toLocaleString("en-IN")} Cr</p>
-                  </div>
-                  <div className="rounded-xl bg-[#00B976] p-3">
-                    <p className="text-[10px] uppercase text-emerald-50">Paytm Take (~2.5%)</p>
-                    <p className="font-mono text-lg font-extrabold">Rs.{paytmDistRevCr.toLocaleString("en-IN")} Cr/yr</p>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* Walk-Forward Scorecard */}
-            <div className="rounded-2xl bg-white border border-slate-200 p-5 space-y-3">
-              <div className="flex items-center justify-between">
-                <h3 className="text-base font-extrabold text-[#002970]">Chronological Backtest Scorecard (108,000 Merchant-Days)</h3>
-                <span className="font-mono text-xs px-2.5 py-1 rounded-full bg-[#EEF7FD] text-[#002970] font-bold">
-                  Cached Boot: {String(health?.boot_load_ms || "-")}ms
-                </span>
-              </div>
-              <div className="grid grid-cols-2 md:grid-cols-6 gap-3">
-                <div className="rounded-xl bg-[#F5F7FA] border border-slate-200 p-3">
-                  <p className="text-[10px] font-bold uppercase text-slate-500">TCP Coverage</p>
-                  <p className="font-mono text-lg font-extrabold text-[#002970]">{(Number(fMetrics?.tcp_calibrated_coverage || 0) * 100).toFixed(2)}%</p>
-                </div>
-                <div className="rounded-xl bg-[#F5F7FA] border border-slate-200 p-3">
-                  <p className="text-[10px] font-bold uppercase text-slate-500">Blended ROC-AUC</p>
-                  <p className="font-mono text-lg font-extrabold text-[#002970]">{String(uMetrics?.underwriting_roc_auc || "-")}</p>
-                </div>
-                <div className="rounded-xl bg-[#F5F7FA] border border-slate-200 p-3">
-                  <p className="text-[10px] font-bold uppercase text-slate-500">KS-Statistic</p>
-                  <p className="font-mono text-lg font-extrabold text-[#002970]">{String(uMetrics?.ks_statistic || "-")}</p>
-                </div>
-                <div className="rounded-xl bg-[#F5F7FA] border border-slate-200 p-3">
-                  <p className="text-[10px] font-bold uppercase text-slate-500">Brier / ECE</p>
-                  <p className="font-mono text-sm font-extrabold text-[#002970] mt-1">{String(uMetrics?.brier_score || "-")} / {String(uMetrics?.expected_calibration_error || "-")}</p>
-                </div>
-                <div className="rounded-xl bg-[#F5F7FA] border border-slate-200 p-3">
-                  <p className="text-[10px] font-bold uppercase text-slate-500">GBDT vs Logistic</p>
-                  <p className="font-mono text-xs font-extrabold text-[#002970] mt-1">{String(modelBench?.calibrated_gbdt_roc_auc || "-")} / {String(modelBench?.logistic_baseline_roc_auc || "-")}</p>
-                </div>
-                <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3">
-                  <p className="text-[10px] font-bold uppercase text-[#065F46]">Portfolio EL</p>
-                  <p className="font-mono text-lg font-extrabold text-[#00B976]">{String(uMetrics?.portfolio_expected_loss_pct || "-")}%</p>
-                </div>
-              </div>
-            </div>
-
-            {/* Macro Stress Test + Attributions */}
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-              <div className="lg:col-span-6 rounded-2xl bg-white border border-slate-200 p-5 space-y-3">
-                <h3 className="text-base font-extrabold text-[#002970]">Live Portfolio Macro Stress-Test (&lt;5% DLG)</h3>
-                <div className="space-y-2.5 text-xs">
-                  <div>
-                    <div className="flex justify-between font-bold"><span>Demand Shock</span><span className="font-mono text-[#D92D20]">{demandShock}%</span></div>
-                    <input type="range" min={-35} max={10} step={5} value={demandShock} onChange={async (e) => { const v = Number(e.target.value); setDemandShock(v); setStressRes(await runStressTest(v, inflationShock, p2mBoost)); }} className="w-full" />
-                  </div>
-                  <div>
-                    <div className="flex justify-between font-bold"><span>Supplier Inflation</span><span className="font-mono text-[#002970]">+{inflationShock}%</span></div>
-                    <input type="range" min={0} max={20} step={5} value={inflationShock} onChange={async (e) => { const v = Number(e.target.value); setInflationShock(v); setStressRes(await runStressTest(demandShock, v, p2mBoost)); }} className="w-full" />
-                  </div>
-                  <div>
-                    <div className="flex justify-between font-bold"><span>P2M MDR Migration Boost</span><span className="font-mono text-[#00B976]">+{p2mBoost}%</span></div>
-                    <input type="range" min={0} max={30} step={5} value={p2mBoost} onChange={async (e) => { const v = Number(e.target.value); setP2mBoost(v); setStressRes(await runStressTest(demandShock, inflationShock, v)); }} className="w-full" />
-                  </div>
-                </div>
-                {stressRes && (
-                  <div className="grid grid-cols-2 gap-3 pt-1">
-                    <div className="rounded-xl bg-red-50 border border-red-200 p-3.5">
-                      <p className="text-[10px] font-bold uppercase text-[#D92D20]">Naive Static EL</p>
-                      <p className="font-mono text-2xl font-extrabold text-[#D92D20]">{String(stressRes.naive_static_el_pct)}%</p>
-                    </div>
-                    <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3.5">
-                      <p className="text-[10px] font-bold uppercase text-[#065F46]">Galla Optimized EL</p>
-                      <p className="font-mono text-2xl font-extrabold text-[#00B976]">{String(stressRes.optimized_expected_loss_pct)}%</p>
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              <div className="lg:col-span-6 rounded-2xl bg-white border border-slate-200 p-5 space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-base font-extrabold text-[#002970]">Exact Additive Cash-Flow PD Attributions</h3>
-                  <span className="font-mono text-[11px] text-slate-500">err={String(activeUw?.additivity_check_error ?? 0)}</span>
-                </div>
-                {((activeUw?.exact_feature_attributions as Array<Record<string, unknown>>) || []).map((drv) => (
-                  <div key={String(drv.feature)} className="text-xs space-y-1">
-                    <div className="flex justify-between">
-                      <span className="font-semibold text-slate-700">{String(drv.label)}</span>
-                      <span className="font-mono font-bold text-[#002970]">
-                        {Number(drv.log_odds_impact) >= 0 ? "+" : ""}{Number(drv.log_odds_impact).toFixed(3)}
-                      </span>
-                    </div>
-                    <div className="h-2 bg-slate-200 rounded-full overflow-hidden">
-                      <div className={`h-full ${Number(drv.log_odds_impact) > 0 ? "bg-[#D92D20]" : "bg-[#00B976]"}`} style={{ width: `${Math.min(100, Math.abs(Number(drv.log_odds_impact)) * 35)}%` }} />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {/* Systems Proof Wall: 5 Adversarial Drills + 500-Req Bench + Offline Merkle + Para 23 Disclosure */}
-            <div className="rounded-2xl bg-white border border-slate-200 p-5 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-base font-extrabold text-[#002970]">Google &amp; Paytm Systems Verification Wall</h3>
-                {dlgPayload && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const blob = new Blob([JSON.stringify(dlgDisclosure, null, 2)], { type: "application/json" });
-                      const url = URL.createObjectURL(blob);
-                      const a = document.createElement("a");
-                      a.href = url;
-                      a.download = "rbi_para23_monthly_dlg_disclosure_signed.json";
-                      a.click();
-                      URL.revokeObjectURL(url);
-                    }}
-                    className="text-xs font-bold text-[#0284C7] hover:underline"
-                  >
-                    Download Signed RBI Para 23 Monthly DLG JSON ({String(dlgPayload.dlg_set_id)})
-                  </button>
-                )}
-              </div>
-              <div className="flex flex-wrap gap-2.5">
-                <button type="button" onClick={async () => setDrillsRes(await runAdversarialDrills())} className="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold">
-                  Run 5 Live Adversarial Fault-Injection Drills
-                </button>
-                <button type="button" onClick={async () => setBenchmarkRes(await runIsolatedBenchmark(500))} className="px-4 py-2 rounded-xl bg-[#002970] text-white text-xs font-bold">
-                  Run Isolated 500-Req Benchmark
-                </button>
-                <button type="button" onClick={handleVerifyLatestMerkleOffline} className="px-4 py-2 rounded-xl bg-[#00BAF2] text-white text-xs font-bold">
-                  Verify Latest SQLite WAL Event Offline (Web Crypto Merkle)
-                </button>
-              </div>
-              {drillsRes && (
-                <div className="grid grid-cols-1 md:grid-cols-5 gap-2.5">
-                  {((drillsRes.drills as Array<Record<string, unknown>>) || []).map((d) => (
-                    <div key={String(d.drill_id)} className={`rounded-xl border p-3 text-xs ${d.passed ? "bg-emerald-50 border-emerald-200" : "bg-red-50 border-red-200"}`}>
-                      <div className="flex items-center justify-between font-mono text-[10px] font-extrabold">
-                        <span className={d.passed ? "text-[#065F46]" : "text-[#D92D20]"}>{d.passed ? "PASS" : "FAIL"}</span>
-                        <span className="text-slate-500">{String(d.latency_ms)}ms</span>
-                      </div>
-                      <p className="font-bold text-[#002970] mt-1 leading-tight">{String(d.drill_id)}</p>
-                      <p className="text-[11px] text-slate-600 mt-1">{String(d.observed)}</p>
-                    </div>
-                  ))}
-                </div>
-              )}
-              {benchmarkRes && (
-                <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-3 font-mono text-xs font-bold text-[#065F46]">
-                  500-Req Benchmark: p50={String(benchmarkRes.p50_ms)}ms | p95={String(benchmarkRes.p95_ms)}ms | p99={String(benchmarkRes.p99_ms)}ms | {String(benchmarkRes.throughput_rps)} RPS | zero_state_pollution={String((benchmarkRes.isolation_proof as Record<string, unknown>)?.zero_state_pollution)}
-                </div>
-              )}
-              {merkleStatus && (
-                <div className="rounded-xl bg-[#EEF7FD] border border-[#BAE6FD] px-4 py-3 font-mono text-xs font-bold text-[#002970]">
-                  {merkleStatus}
-                </div>
-              )}
-            </div>
-          </div>
-        )}
-      </main>
-      </ErrorBoundary>
-
-      <footer className="bg-white border-t border-slate-200 mt-8">
-        <div className="max-w-6xl mx-auto px-4 py-4 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500">
-          <span>Paytm for Business | Galla Autopilot · Multi-Bank Rails (@pthdfc/@ptaxis/@ptsbi/@ptyes) · RBI DLD 2025 &amp; ULI Ready</span>
-          <button type="button" onClick={() => setPresenterOpen(true)} className="text-slate-400 hover:text-slate-700 font-mono text-[11px]">
-            Sandbox Controls
-          </button>
-        </div>
-        <div className="h-2 w-full bg-[#00BAF2]" />
-      </footer>
-
-      {/* DPDP CONSENT VAULT */}
-      {dpdpOpen && dpdpData && (
-        <div className="fixed inset-0 z-50 bg-slate-900/40 flex justify-end">
-          <div className="w-full max-w-md bg-white h-full shadow-2xl p-5 overflow-y-auto space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
-              <div>
-                <p className="text-xs font-bold text-[#0284C7]">DPDP Act &amp; RBI DLD 2025 Data Vault</p>
-                <h3 className="text-base font-extrabold text-[#002970]">{String(dpdpData.data_localization_region)}</h3>
-              </div>
-              <button type="button" onClick={() => setDpdpOpen(false)} className="text-xs font-bold text-slate-500">Close</button>
-            </div>
-            {Object.entries((dpdpData.consents as Record<string, Record<string, unknown>>) || {}).map(([scope, c]) => (
-              <label key={scope} className="flex items-start justify-between gap-3 rounded-xl border border-slate-200 p-3 text-xs">
-                <div>
-                  <p className="font-bold text-[#002970]">{String(c.label)}</p>
-                  <p className="font-mono text-[10px] text-slate-500 mt-0.5">Receipt: {String(c.receipt_id)}</p>
-                </div>
-                <input type="checkbox" checked={Boolean(c.granted)} onChange={async (e) => setDpdpData(await updateDpdpConsent(scope, e.target.checked))} />
-              </label>
-            ))}
-            <button type="button" onClick={async () => setDpdpData(await eraseDpdpOptional())} className="w-full py-2.5 rounded-xl bg-[#002970] text-white text-xs font-bold">
-              Erase Raw Uploaded Invoice PDFs (Retains Statutory RBI KFS/DLG Hashes)
-            </button>
-            <pre className="rounded-xl bg-[#F5F7FA] border border-slate-200 p-3 font-mono text-[11px] overflow-x-auto">
-              {JSON.stringify(dpdpData.storage_tiers, null, 2)}
-            </pre>
-          </div>
-        </div>
-      )}
-
-      {/* HIDDEN PRESENTER DRAWER (Ctrl+Shift+S) */}
-      {presenterOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/40 flex justify-end">
-          <div className="w-full max-w-sm bg-white h-full shadow-2xl p-5 overflow-y-auto space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
-              <div>
-                <p className="text-[11px] font-bold uppercase text-[#0284C7]">Hidden Presenter Controls</p>
-                <h3 className="text-sm font-extrabold text-[#002970]">Paytm Galla Sandbox (Ctrl+Shift+S)</h3>
-              </div>
-              <button type="button" onClick={() => setPresenterOpen(false)} className="text-xs font-bold text-slate-500">Close</button>
-            </div>
-            <div className="space-y-2 text-xs">
-              <p className="font-bold text-slate-700">Download Real Test Artifacts</p>
-              {[
-                ["01_metro_pharma_gst_invoice.pdf", "01. Metro Pharma GST PDF (Rs.1.69L, 2% Disc)"],
-                ["02_apex_electronics_gst_invoice.pdf", "02. Apex Electronics GST PDF (Rs.1.89L)"],
-                ["03_bharat_kirana_wholesale_invoice.pdf", "03. Bharat Kirana GST PDF (Rs.1.33L, 2.5% Disc)"],
-                ["merchant_04_coldstart_18day_sample.csv", "04. Custom 18-Day Cold-Start Shop CSV"],
-              ].map(([fn, label]) => (
-                <a key={fn} href={`${API_BASE}/api/v1/fixtures/${fn}`} download={fn} className="block font-semibold text-[#0284C7] hover:underline py-0.5">
-                  {label}
-                </a>
-              ))}
-            </div>
-            <button
-              type="button"
-              onClick={async () => {
-                await resetAllState();
-                setAnalysis(null);
-                setDisbursalRes(null);
-                setCoolingOffRes(null);
-                await loadCore();
-                setPresenterOpen(false);
-              }}
-              className="w-full py-2.5 rounded-xl bg-slate-900 text-white text-xs font-bold"
-            >
-              Reset Deduplicator, Mandate, DLG Tracker &amp; SQLite WAL Ledger
-            </button>
-          </div>
-        </div>
-      )}
+      {reminderOpen && <div className="g-modal-backdrop" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) setReminderOpen(false); }}><div className="g-modal" role="dialog" aria-modal="true" aria-labelledby="reminder-title"><div className="flex items-start justify-between gap-3"><div><p className="text-[10px] font-extrabold uppercase tracking-[.16em] text-sky-700">Collection draft · not sent</p><h3 id="reminder-title" className="mt-1 text-lg font-extrabold text-[#173252]">Buyer payment reminder</h3></div><button onClick={() => setReminderOpen(false)} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"><Icon name="close"/></button></div><p className="mt-4 text-xs leading-5 text-slate-500">Review the wording before using an approved, consented communication channel. No message is sent from this preview.</p><textarea value={reminderText} onChange={(e) => setReminderText(e.target.value)} rows={5} className="mt-4 w-full resize-y rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs leading-5 text-slate-700 outline-none focus:border-sky-400 focus:ring-2 focus:ring-sky-100"/><div className="mt-4 flex flex-wrap justify-end gap-2"><Button variant="secondary" onClick={() => setReminderOpen(false)}>Close</Button><Button icon="copy" onClick={() => copyText(reminderText, "Reminder draft")}>Copy draft</Button></div></div></div>}
     </div>
   );
+}
+
+function CycleResults({ cycle }: { cycle: Dict }) {
+  const events = (cycle.sandbox_events || []) as Dict[];
+  const cadence = cycle.cadence_early_warning as Dict | undefined;
+  return <section className="g-card p-5 sm:p-6"><div className="flex flex-wrap items-start justify-between gap-3"><div><p className="text-[10px] font-extrabold uppercase tracking-[.16em] text-sky-700">Live backend response</p><h3 className="mt-1 text-lg font-extrabold text-[#173252]">Decision cycle results</h3><p className="mt-1 text-xs text-slate-500">The API evaluated a passing case, a duplicate replay and an invalid supplier case.</p></div><Pill tone="green">{events.length} CASES RETURNED</Pill></div><div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-3">{events.map((event, i) => { const pass = Boolean(event.sandbox_decision_passed); const duplicate = String(event.decision || "").includes("DUPLICATE"); return <div key={`${event.decision}-${i}`} className={`rounded-xl border p-4 ${pass ? "border-emerald-200 bg-emerald-50/60" : "border-amber-200 bg-amber-50/60"}`}><div className="flex items-center justify-between"><span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">CASE 0{i + 1}</span><Pill tone={pass ? "green" : "amber"}>{pass ? "POLICY PASS" : duplicate ? "DUPLICATE BLOCKED" : "POLICY BLOCKED"}</Pill></div><p className="mt-3 text-xs font-extrabold text-[#183555]">{String(event.decision || "Decision returned").replace(/_/g, " ")}</p><p className="mt-2 text-[11px] leading-5 text-slate-600">{String(event.reason || "No reason supplied")}</p><div className="mt-3 border-t border-slate-200/70 pt-2 text-[10px] text-slate-500">{event.latency_ms !== undefined ? `${Number(event.latency_ms).toFixed(2)} ms` : "Backend event"} · {event.financial_execution_performed ? "financial execution" : "no financial execution"}</div></div>; })}</div><div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 px-3.5 py-3"><span className="text-[11px] text-slate-600">Recurring streams monitored: <b>{Number(cadence?.streams_monitored || 0)}</b> · Missing inflow risk (heuristic): <b>{money(cadence?.missing_expected_inflow_risk_inr)}</b></span><Pill tone="amber">SANDBOX ONLY · NO FUNDS MOVED</Pill></div></section>;
 }

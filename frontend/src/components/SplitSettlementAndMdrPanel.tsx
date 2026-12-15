@@ -1,234 +1,100 @@
 import React, { useEffect, useState } from "react";
 import { checkNpciPurpose, fetchMdrArbitrage, fetchUliPacket, simulateSplitSettlement } from "../lib/api";
 
-interface Props {
-  merchantId: string;
-}
+interface Props { merchantId: string; }
+type Dict = Record<string, any>;
+const inr = (v: unknown) => `₹${Number(v || 0).toLocaleString("en-IN", { maximumFractionDigits: 0 })}`;
 
 export const SplitSettlementAndMdrPanel: React.FC<Props> = ({ merchantId }) => {
   const [dailyInflow, setDailyInflow] = useState(24000);
+  const [flexSweep, setFlexSweep] = useState(8);
   const [partnerBank, setPartnerBank] = useState("HDFC");
-  const [splitRes, setSplitRes] = useState<Record<string, unknown> | null>(null);
-
+  const [splitRes, setSplitRes] = useState<Dict | null>(null);
   const [monthlyP2mGmv, setMonthlyP2mGmv] = useState(350000);
-  const [mdrRes, setMdrRes] = useState<Record<string, unknown> | null>(null);
-
+  const [mdrRes, setMdrRes] = useState<Dict | null>(null);
   const [selectedMcc, setSelectedMcc] = useState("5122");
-  const [purposeRes, setPurposeRes] = useState<Record<string, unknown> | null>(null);
-  const [uliPacket, setUliPacket] = useState<Record<string, unknown> | null>(null);
+  const [purposeRes, setPurposeRes] = useState<Dict | null>(null);
+  const [uliPacket, setUliPacket] = useState<Dict | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  const runSplit = async (inflow = dailyInflow, sweep = flexSweep, bank = partnerBank) => {
+    setBusy(true); setError("");
+    try {
+      const result = await simulateSplitSettlement({ merchant_id: merchantId, daily_customer_inflow_inr: inflow, active_loan_outstanding_inr: 64000, flex_sweep_pct: sweep, partner_bank: bank });
+      setSplitRes(result);
+    } catch (e) { setError(e instanceof Error ? e.message : "Settlement simulation failed."); }
+    finally { setBusy(false); }
+  };
 
   useEffect(() => {
+    let alive = true;
     const load = async () => {
       try {
-        const [sp, mdr, purp, uli] = await Promise.all([
-          simulateSplitSettlement({
-            merchant_id: merchantId,
-            daily_customer_inflow_inr: dailyInflow,
-            active_loan_outstanding_inr: 64000,
-            flex_sweep_pct: 8.0,
-            partner_bank: partnerBank,
-          }),
-          fetchMdrArbitrage("M0001", monthlyP2mGmv),
+        const [sp, mdr, purpose, uli] = await Promise.all([
+          simulateSplitSettlement({ merchant_id: merchantId, daily_customer_inflow_inr: dailyInflow, active_loan_outstanding_inr: 64000, flex_sweep_pct: flexSweep, partner_bank: partnerBank }),
+          fetchMdrArbitrage(merchantId, monthlyP2mGmv),
           checkNpciPurpose(selectedMcc, true),
           fetchUliPacket(merchantId, 64000),
         ]);
-        setSplitRes(sp);
-        setMdrRes(mdr);
-        setPurposeRes(purp);
-        setUliPacket(uli);
-      } catch {
-        // Offline handled
-      }
+        if (!alive) return;
+        setSplitRes(sp); setMdrRes(mdr); setPurposeRes(purpose); setUliPacket(uli);
+      } catch (e) { if (alive) setError(e instanceof Error ? e.message : "Could not load settlement simulations."); }
     };
     load();
+    return () => { alive = false; };
   }, [merchantId]);
 
-  const updateSplit = async (inflow: number, bank: string) => {
-    setDailyInflow(inflow);
-    setPartnerBank(bank);
-    setSplitRes(
-      await simulateSplitSettlement({
-        merchant_id: merchantId,
-        daily_customer_inflow_inr: inflow,
-        active_loan_outstanding_inr: 64000,
-        flex_sweep_pct: 8.0,
-        partner_bank: bank,
-      })
-    );
-  };
+  const splits = (splitRes?.splits || []) as Dict[];
 
-  const splits = (splitRes?.splits as Array<Record<string, unknown>>) || [];
-
-  return (
-    <div className="space-y-5">
-      {/* Paytm Multi-Bank Split Settlement + Slow-Day Shield Live Simulator */}
-      <div className="rounded-2xl bg-white border border-slate-200 p-6 space-y-4">
+  return <div className="space-y-5">
+    {error && <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-700">{error}</div>}
+    <section className="g-card overflow-hidden">
+      <div className="border-b border-slate-100 px-5 py-4 sm:px-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <p className="text-xs font-extrabold uppercase tracking-wider text-[#0284C7]">
-              Native Paytm Production Rail (business.paytm.com/settlement · Zero PPBL)
-            </p>
-            <h2 className="text-lg font-extrabold text-[#002970]">
-              Paytm Multi-Bank Split Settlements + Flex-EDI Slow-Day Shield
-            </h2>
-          </div>
-          <div className="flex gap-1.5">
-            {["HDFC", "AXIS", "SBI", "YES"].map((b) => (
-              <button
-                key={b}
-                type="button"
-                onClick={() => updateSplit(dailyInflow, b)}
-                className={`px-3 py-1.5 rounded-lg font-mono text-xs font-bold border ${
-                  partnerBank === b ? "bg-[#002970] text-white border-[#002970]" : "bg-white text-slate-700 border-slate-300"
-                }`}
-              >
-                @pt{b.toLowerCase()}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="rounded-xl bg-[#F8FAFC] border border-slate-200 p-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold">
-            <span>Today&apos;s Customer Soundbox QR Collections (drag below Rs. 7,000 to trigger Monsoon Slow-Day Shield):</span>
-            <span className="font-mono text-base text-[#002970]">Rs.{dailyInflow.toLocaleString("en-IN")}</span>
-          </div>
-          <input
-            type="range"
-            min={1500}
-            max={45000}
-            step={500}
-            value={dailyInflow}
-            onChange={(e) => updateSplit(Number(e.target.value), partnerBank)}
-            className="w-full"
-          />
-          <div className="flex flex-wrap gap-2">
-            <button type="button" onClick={() => updateSplit(3200, partnerBank)} className="px-3 py-1 rounded-lg bg-emerald-50 border border-emerald-300 text-[#065F46] text-xs font-bold">
-              Simulate Monsoon Slow Day (Rs. 3,200)
-            </button>
-            <button type="button" onClick={() => updateSplit(28500, partnerBank)} className="px-3 py-1 rounded-lg bg-[#EEF7FD] border border-[#BAE6FD] text-[#002970] text-xs font-bold">
-              Simulate Busy Weekend (Rs. 28,500)
-            </button>
-          </div>
-        </div>
-
-        {splitRes && (
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            {splits.map((s) => (
-              <div key={String(s.destination)} className="rounded-xl border border-slate-200 p-4 bg-white">
-                <p className="text-[10px] font-bold uppercase text-slate-500">{String(s.destination)}</p>
-                <p className="font-mono text-2xl font-extrabold text-[#002970] mt-1">
-                  Rs.{Number(s.amount_inr).toLocaleString("en-IN")}
-                </p>
-                <p className="font-mono text-xs text-slate-600">{String(s.share_pct)}% of today&apos;s inflow</p>
-              </div>
-            ))}
-            <div className={`rounded-xl border p-4 ${splitRes.slow_day_shield_triggered ? "bg-emerald-50 border-emerald-300" : "bg-[#F5F7FA] border-slate-200"}`}>
-              <p className="text-[10px] font-bold uppercase text-slate-500">Slow-Day Shield Status</p>
-              <p className={`text-base font-extrabold mt-1 ${splitRes.slow_day_shield_triggered ? "text-[#065F46]" : "text-[#002970]"}`}>
-                {splitRes.slow_day_shield_triggered ? "SHIELD ENGAGED (Rs.0 Sweep, Rs.0 Penalty)" : "NORMAL AUTO-SWEEP (8%)"}
-              </p>
-              <p className="font-mono text-[11px] text-slate-600 mt-1">
-                Cutoff: &lt; Rs.{Number(splitRes.slow_day_shield_cutoff_inr).toLocaleString("en-IN")}
-              </p>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* NPCI Oct 15, 2026 0.4% MDR-to-Credit Arbitrage */}
-      {mdrRes && (
-        <div className="rounded-2xl bg-gradient-to-r from-[#002970] to-[#003F9A] text-white p-6">
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div className="max-w-xl">
-              <p className="text-xs font-bold uppercase tracking-wider text-[#7DD3FC]">
-                NPCI Oct 15, 2026 UPI MDR Framework (0.4% capped at Rs.300 above Rs.2,000; 0% P2PM &lt;= Rs.1L/mo)
-              </p>
-              <h3 className="text-lg font-extrabold mt-1">
-                Staying Transparent on Paytm P2M Pays For Itself {String(mdrRes.mdr_to_discount_roi_multiple)}x Over
-              </h3>
-              <div className="mt-3 flex items-center gap-3 text-xs">
-                <span>Monthly &gt;Rs.2,000 P2M GMV:</span>
-                <input
-                  type="range"
-                  min={150000}
-                  max={800000}
-                  step={50000}
-                  value={monthlyP2mGmv}
-                  onChange={async (e) => {
-                    const v = Number(e.target.value);
-                    setMonthlyP2mGmv(v);
-                    setMdrRes(await fetchMdrArbitrage("M0001", v));
-                  }}
-                  className="w-44"
-                />
-                <span className="font-mono font-bold">Rs.{monthlyP2mGmv.toLocaleString("en-IN")}</span>
-              </div>
-            </div>
-            <div className="grid grid-cols-3 gap-3 text-center">
-              <div className="rounded-xl bg-white/10 px-4 py-3">
-                <p className="text-[10px] uppercase text-sky-200">Monthly 0.4% MDR</p>
-                <p className="font-mono text-base font-extrabold">Rs.{Number(mdrRes.monthly_mdr_cost_inr).toLocaleString("en-IN")}</p>
-              </div>
-              <div className="rounded-xl bg-white/10 px-4 py-3">
-                <p className="text-[10px] uppercase text-sky-200">Limit Unlocked</p>
-                <p className="font-mono text-base font-extrabold text-[#7DD3FC]">+Rs.{Number(mdrRes.unlocked_credit_limit_delta_inr).toLocaleString("en-IN")}</p>
-              </div>
-              <div className="rounded-xl bg-[#00B976] px-4 py-3">
-                <p className="text-[10px] uppercase text-emerald-50">Net Monthly Gain</p>
-                <p className="font-mono text-base font-extrabold">+Rs.{Number(mdrRes.net_monthly_merchant_gain_inr).toLocaleString("en-IN")}</p>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* NPCI Credit Line Purpose-Tagging + RBIH ULI Gateway Adapter */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        <div className="lg:col-span-6 rounded-2xl bg-white border border-slate-200 p-5 space-y-3">
-          <p className="text-xs font-extrabold uppercase text-[#0284C7]">NPCI Sept 18, 2026 Consolidated Circular (Sec 26.8)</p>
-          <h3 className="text-base font-extrabold text-[#002970]">Credit Line on UPI Purpose-Tagging Guard</h3>
-          <div className="flex flex-wrap gap-2">
-            {[
-              ["5122", "5122 Pharma Wholesale (Approved)"],
-              ["5411", "5411 Kirana Wholesale (Approved)"],
-              ["7995", "7995 Gaming / Personal (Blocked)"],
-            ].map(([mcc, label]) => (
-              <button
-                key={mcc}
-                type="button"
-                onClick={async () => {
-                  setSelectedMcc(mcc);
-                  setPurposeRes(await checkNpciPurpose(mcc, true));
-                }}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold border ${
-                  selectedMcc === mcc ? "bg-[#002970] text-white border-[#002970]" : "bg-white text-slate-700 border-slate-300"
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-          {purposeRes && (
-            <div className={`rounded-xl border p-3.5 text-xs ${purposeRes.purpose_tag_compliant ? "bg-emerald-50 border-emerald-300 text-[#065F46]" : "bg-red-50 border-red-300 text-[#991B1B]"}`}>
-              <p className="font-extrabold">
-                {purposeRes.purpose_tag_compliant ? "PURPOSE-TAG APPROVED FOR DIRECT SUPPLIER SETTLEMENT" : "END-USE VIOLATION BLOCKED"}
-              </p>
-              <p className="mt-1">{String(purposeRes.rejection_reason || purposeRes.mcc_description)}</p>
-            </div>
-          )}
-        </div>
-
-        <div className="lg:col-span-6 rounded-2xl bg-white border border-slate-200 p-5 space-y-2">
-          <p className="text-xs font-extrabold uppercase text-[#0284C7]">RBIH Unified Lending Interface (138 Live Lenders · 3.05 Cr Nov 2026 Calls)</p>
-          <h3 className="text-base font-extrabold text-[#002970]">Standardized ULI Origination Packet (-60% Origination Cost)</h3>
-          {uliPacket && (
-            <pre className="rounded-xl bg-[#F8FAFC] border border-slate-200 p-3 font-mono text-[10.5px] overflow-x-auto max-h-48">
-              {JSON.stringify(uliPacket, null, 2)}
-            </pre>
-          )}
+          <div><p className="text-[10px] font-extrabold uppercase tracking-[.16em] text-sky-700">Settlement integration design</p><h3 className="mt-1 text-base font-extrabold text-[#173252]">Model how collections could be allocated</h3><p className="mt-1 max-w-3xl text-[11px] leading-5 text-slate-500">This lab uses a local policy simulator. It does not call Paytm Split Settlement or change any merchant settlement instruction.</p></div>
+          <span className="rounded-full bg-amber-50 px-3 py-1.5 text-[9px] font-extrabold tracking-wider text-amber-800 ring-1 ring-inset ring-amber-200">SANDBOX ONLY</span>
         </div>
       </div>
+      <div className="grid grid-cols-1 gap-5 p-5 lg:grid-cols-[1fr_360px] lg:p-6">
+        <div>
+          <div className="flex flex-wrap items-center justify-between gap-3"><label className="text-xs font-bold text-[#1a3659]" htmlFor="daily-inflow">Illustrative daily customer collections</label><strong className="text-lg font-extrabold text-[#173252]">{inr(dailyInflow)}</strong></div>
+          <input id="daily-inflow" type="range" min={1500} max={45000} step={500} value={dailyInflow} onChange={(e) => setDailyInflow(Number(e.target.value))} className="mt-4 w-full accent-sky-600"/>
+          <div className="mt-1 flex justify-between text-[9px] text-slate-400"><span>₹1,500 slow day</span><span>₹45,000 strong day</span></div>
+          <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div><label htmlFor="flex-sweep" className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">Hypothetical reserve rate</label><div className="mt-2 flex items-center gap-3"><input id="flex-sweep" type="range" min={0} max={15} step={1} value={flexSweep} onChange={(e) => setFlexSweep(Number(e.target.value))} className="w-full accent-sky-600"/><b className="w-10 text-right text-sm text-[#173252]">{flexSweep}%</b></div></div>
+            <div><label htmlFor="partner-bank" className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">Illustrative destination</label><select id="partner-bank" value={partnerBank} onChange={(e) => setPartnerBank(e.target.value)} className="mt-2 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-[#173252]"><option>HDFC</option><option>AXIS</option><option>SBI</option><option>YES</option></select></div>
+          </div>
+          <div className="mt-5 flex flex-wrap gap-2"><button onClick={() => { setDailyInflow(3200); runSplit(3200); }} className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[10px] font-bold text-amber-800">Use slow-day scenario · ₹3,200</button><button onClick={() => { setDailyInflow(28500); runSplit(28500); }} className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-[10px] font-bold text-sky-800">Use strong-day scenario · ₹28,500</button><button onClick={() => runSplit()} disabled={busy} className="rounded-lg bg-[#062B69] px-4 py-2 text-[10px] font-bold text-white disabled:opacity-50">{busy ? "Calculating…" : "Run allocation simulation"}</button></div>
+        </div>
+        <div className="rounded-xl bg-[#F5F8FC] p-4">
+          <p className="text-[10px] font-extrabold uppercase tracking-[.14em] text-slate-500">Simulation result</p>
+          {splitRes ? <>
+            <div className="mt-3 flex items-center justify-between"><span className="text-[11px] text-slate-500">Available for merchant</span><b className="text-base text-[#173252]">{inr(splits[0]?.amount_inr)}</b></div>
+            <div className="mt-3 flex items-center justify-between"><span className="text-[11px] text-slate-500">Illustrative reserve</span><b className="text-sm text-[#173252]">{inr(splits[1]?.amount_inr)}</b></div>
+            <div className={`mt-4 rounded-xl p-3 ${splitRes.slow_day_shield_triggered ? "bg-emerald-50 text-emerald-800" : "bg-white text-slate-700"}`}><p className="text-[10px] font-extrabold uppercase tracking-wider">{splitRes.slow_day_shield_triggered ? "Slow-day guard engaged" : "Normal simulation state"}</p><p className="mt-1 text-[11px] leading-5">{splitRes.slow_day_shield_triggered ? "The demo policy sets the reserve to zero for this modeled low-inflow day." : `The model applies a ${flexSweep}% illustrative reserve to the selected inflow.`}</p><p className="mt-2 text-[10px] font-semibold">Penalty modeled: {inr(splitRes.bounce_penalty_inr)} · Rail connected: No</p></div>
+          </> : <p className="mt-4 text-xs text-slate-500">Run the simulation to see how the proposed policy behaves.</p>}
+        </div>
+      </div>
+    </section>
+
+    <section className="g-card p-5 sm:p-6">
+      <div className="flex flex-wrap items-start justify-between gap-3"><div><p className="text-[10px] font-extrabold uppercase tracking-[.16em] text-sky-700">Paytm product-fit boundary</p><h3 className="mt-1 text-base font-extrabold text-[#173252]">Use Split Settlement for allocation and reconciliation-not as an assumed loan-sweep API</h3></div><span className="rounded-full bg-emerald-50 px-3 py-1.5 text-[9px] font-extrabold tracking-wider text-emerald-700 ring-1 ring-inset ring-emerald-200">DOCUMENTED CAPABILITY</span></div>
+      <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-3"><div className="rounded-xl border border-slate-100 p-3.5"><p className="text-xs font-extrabold text-[#1b385a]">Linked account onboarding</p><p className="mt-1 text-[10px] leading-5 text-slate-500">Use approved vendor or linked-account IDs after required onboarding and verification.</p></div><div className="rounded-xl border border-slate-100 p-3.5"><p className="text-xs font-extrabold text-[#1b385a]">Per-order allocation</p><p className="mt-1 text-[10px] leading-5 text-slate-500">Pass the approved amount or percentage split with the eligible transaction request.</p></div><div className="rounded-xl border border-slate-100 p-3.5"><p className="text-xs font-extrabold text-[#1b385a]">Vendor reconciliation</p><p className="mt-1 text-[10px] leading-5 text-slate-500">Reconcile the resulting payout and vendor settlement records against source transactions.</p></div></div>
+      <p className="mt-4 rounded-xl bg-slate-50 px-3.5 py-3 text-[10px] leading-5 text-slate-600">Galla's collection-linked repayment reserve is a separate product hypothesis. It requires a reviewed settlement and regulated-lender contract; the official Split Settlement capability must not be represented as a generic loan repayment sweep.</p>
+    </section>
+
+    <section className="rounded-2xl bg-[#08264e] p-5 text-white sm:p-6">
+      <div className="flex flex-wrap items-start justify-between gap-4"><div><p className="text-[10px] font-extrabold uppercase tracking-[.16em] text-sky-200">Payment-cost transparency</p><h3 className="mt-1 text-lg font-extrabold">Show the economics. Never encourage QR avoidance.</h3><p className="mt-1 max-w-2xl text-[11px] leading-5 text-sky-100/70">A counterfactual calculator compares a configurable fee assumption with a supplier discount. It does not show observed causality or guaranteed credit uplift.</p></div><span className="rounded-full bg-amber-50 px-3 py-1.5 text-[9px] font-extrabold tracking-wider text-amber-800">SCENARIO ONLY</span></div>
+      <div className="mt-5 grid grid-cols-1 gap-5 lg:grid-cols-[1fr_1fr]">
+        <div><div className="flex justify-between text-[10px] font-bold text-sky-100"><label htmlFor="p2m-gmv">Monthly qualifying P2M volume assumption</label><b>{inr(monthlyP2mGmv)}</b></div><input id="p2m-gmv" type="range" min={150000} max={800000} step={50000} value={monthlyP2mGmv} onChange={async (e) => { const v = Number(e.target.value); setMonthlyP2mGmv(v); try { setMdrRes(await fetchMdrArbitrage(merchantId, v)); } catch (err) { setError(err instanceof Error ? err.message : "MDR scenario failed."); } }} className="mt-3 w-full accent-cyan-300"/><p className="mt-2 text-[9px] text-sky-100/55">The backend scenario currently applies its configured assumptions. Verify current charges and eligibility with Paytm before using commercially.</p></div>
+        {mdrRes && <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">{[{l:"Modeled fee",v:inr(mdrRes.monthly_mdr_cost_inr)},{l:"Discount value",v:inr(mdrRes.captured_supplier_discount_inr)},{l:"Scenario net",v:inr(mdrRes.net_monthly_merchant_gain_inr)},{l:"Scenario ROI",v:`${Number(mdrRes.mdr_to_discount_roi_multiple || 0).toFixed(2)}×`}].map((x) => <div key={x.l} className="rounded-xl bg-white/10 p-3"><p className="text-[9px] font-bold uppercase tracking-wider text-sky-100/60">{x.l}</p><p className="mt-2 text-sm font-extrabold text-white">{x.v}</p></div>)}</div>}
+      </div>
+    </section>
+
+    <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+      <section className="g-card p-5"><p className="text-[10px] font-extrabold uppercase tracking-[.15em] text-sky-700">Configurable lender policy</p><h3 className="mt-1 text-base font-extrabold text-[#173252]">Supplier end-use policy check</h3><p className="mt-1 text-[10px] leading-5 text-slate-500">This is a demo lender allowlist-not a universal NPCI rule.</p><div className="mt-4 flex flex-wrap gap-2">{[["5122","Pharma wholesale"],["5411","Grocery / kirana"],["7995","Gaming / personal"]].map(([mcc,label]) => <button key={mcc} onClick={async () => { setSelectedMcc(mcc); setPurposeRes(await checkNpciPurpose(mcc,true)); }} className={`rounded-lg border px-3 py-2 text-[10px] font-bold ${selectedMcc===mcc?"border-sky-500 bg-sky-50 text-sky-800":"border-slate-200 bg-white text-slate-600"}`}>{mcc} · {label}</button>)}</div>{purposeRes && <div className={`mt-4 rounded-xl p-3 text-[11px] ${purposeRes.purpose_tag_compliant?"bg-emerald-50 text-emerald-800":"bg-rose-50 text-rose-800"}`}><b>{purposeRes.purpose_tag_compliant?"PASSES DEMO LENDER POLICY":"BLOCKED BY DEMO LENDER POLICY"}</b><p className="mt-1">{String(purposeRes.rejection_reason || purposeRes.mcc_description || "Policy result returned by backend.")}</p></div>}</section>
+      <section className="g-card p-5"><p className="text-[10px] font-extrabold uppercase tracking-[.15em] text-sky-700">Future partner interface · not connected</p><h3 className="mt-1 text-base font-extrabold text-[#173252]">Consent-scoped ULI package preview</h3><div className="mt-3 rounded-xl bg-slate-50 p-3"><div className="flex items-center justify-between"><span className="text-[10px] text-slate-500">Integration status</span><b className="text-[10px] text-amber-700">{String(uliPacket?.integration_status || "NOT CONNECTED")}</b></div><p className="mt-2 text-[10px] leading-5 text-slate-500">No RBIH ULI call or external data-source check is executed by this prototype.</p><p className="mt-2 break-all font-mono text-[9px] text-slate-400">Request: {String(uliPacket?.uli_request_id || "Not generated")}</p></div></section>
     </div>
-  );
+  </div>;
 };

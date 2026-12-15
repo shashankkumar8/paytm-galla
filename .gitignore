@@ -1,15 +1,31 @@
 backend/.venv/
 backend/__pycache__/
 backend/app/__pycache__/
-backend/scripts/__pycache__/
 backend/tests/__pycache__/
-backend/.pytest_cache/
 backend/*.db
 backend/*.db-wal
 backend/*.db-shm
-backend/replica_lab/
 frontend/node_modules/
 frontend/dist/
 .pytest_cache/
+
+# Local secrets and runtime artefacts
+.env
+.env.*
+!.env.example
+backend/.local/
+backend/replica_lab/
+backend/galla_accounts.db*
+backend/galla_audit.db*
+*.pem
+*.key
+
+# Python / Node build artefacts
 __pycache__/
-*.pyc
+*.py[cod]
+.venv/
+node_modules/
+dist/
+coverage/
+htmlcov/
+*.mp4

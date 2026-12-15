@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import json
+import platform
 import sys
 import time
 from pathlib import Path
 
 import joblib
+import sklearn
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -39,6 +41,12 @@ def train_and_save() -> dict:
             "demo_histories": {
                 mid: panel_df[panel_df["merchant_id"] == mid].copy()
                 for mid in ["M0000", "M0001", "M0002"]
+            },
+            "bundle_schema_version": 2,
+            "runtime_versions": {
+                "python": platform.python_version(),
+                "scikit_learn": sklearn.__version__,
+                "joblib": joblib.__version__,
             },
         },
         bundle_path,
