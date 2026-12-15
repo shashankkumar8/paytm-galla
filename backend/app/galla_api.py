@@ -28,7 +28,8 @@ import os
 from fastapi import FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 import asyncio
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .backtest_engine import build_soundbox_morning_brief, run_5_adversarial_drills, run_isolated_underwriting_benchmark, run_macro_stress_test
@@ -81,7 +82,7 @@ from .underwriting_optimizer import (
     simulate_flex_edi_slow_day_shield,
 )
 
-app = FastAPI(title="Paytm Galla v3.0 - Merchant Cash-Flow & Credit OS", version="3.0.0")
+app = FastAPI(title="Paytm Galla Autopilot v5.0 - Merchant Cash-Flow & Treasury OS", version="5.0.0")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 metrics_registry = attach_production_middleware(app)
 
@@ -206,7 +207,7 @@ class DPDPConsentRequest(BaseModel):
 def health() -> dict[str, Any]:
     return {
         "status": "OK",
-        "product": "Paytm Galla v3.0",
+        "product": "Paytm Galla Autopilot v5.0",
         "boot_load_ms": boot_load_ms,
         "forecaster_metrics": forecaster_metrics,
         "underwriter_metrics": underwriter_metrics,
@@ -219,14 +220,17 @@ def readiness_probe(response: Response) -> dict[str, Any]:
     """Kubernetes readiness probe confirming forecaster, underwriter, and SQLite WAL integrity."""
     integrity = ledger.verify_integrity()
     wal_ok = bool(integrity.get("valid"))
-    forecaster_ok = forecaster is not None
-    underwriter_ok = underwriter is not None
+    forecaster_ok = bool(getattr(forecaster, "models", None))
+    underwriter_ok = getattr(underwriter, "gbdt_model", None) is not None
     ready = wal_ok and forecaster_ok and underwriter_ok
     if not ready:
         response.status_code = 503
     return {
         "ready": ready,
         "node_id": NODE_ID,
+        "boot_load_ms": boot_load_ms,
+        "audit_chain_valid": wal_ok,
+        "leader_active": leader_cron.is_leader,
         "checks": {
             "forecaster_loaded": forecaster_ok,
             "underwriter_loaded": underwriter_ok,
@@ -1057,3 +1061,22 @@ async def ws_galla_telemetry(websocket: WebSocket) -> None:
             await asyncio.sleep(1.5)
     except WebSocketDisconnect:
         return
+
+
+# Unified Single-Origin Production SPA Mount (serves compiled frontend/dist when present)
+_FRONTEND_DIST = BACKEND_ROOT.parent / "frontend" / "dist"
+if (_FRONTEND_DIST / "assets").exists():
+    app.mount("/assets", StaticFiles(directory=str(_FRONTEND_DIST / "assets")), name="spa-assets")
+
+
+@app.get("/{full_path:path}", include_in_schema=False)
+def serve_spa_fallback(full_path: str) -> Response:
+    if full_path.startswith(("api/", "ws/", "docs", "openapi.json", "metrics")):
+        raise HTTPException(status_code=404, detail="Endpoint not found")
+    index_file = _FRONTEND_DIST / "index.html"
+    if index_file.exists():
+        return FileResponse(str(index_file))
+    return Response(
+        content=json.dumps({"service": "Paytm Galla Autopilot v5.0 API", "docs": "/docs", "health": "/api/v1/health"}),
+        media_type="application/json",
+    )
