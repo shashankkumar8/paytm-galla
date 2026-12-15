@@ -1,0 +1,37 @@
+{
+  "train_seconds": 16.15,
+  "bundle_size_kb": 436.5,
+  "forecaster_metrics": {
+    "total_panel_rows": 91200,
+    "train_rows": 61200,
+    "calib_rows": 15000,
+    "test_rows": 15000,
+    "target_coverage": 0.8,
+    "raw_quantile_coverage": 0.7789,
+    "tcp_calibrated_coverage": 0.8035,
+    "pinball_loss_p10_inr": 1768.13,
+    "pinball_loss_p50_inr": 4251.53,
+    "pinball_loss_p90_inr": 2162.29,
+    "tcp_c_low_ratio": 0.079,
+    "tcp_c_high_ratio": -0.0949
+  },
+  "underwriter_metrics": {
+    "merchants_trained": 450,
+    "merchants_tested": 150,
+    "test_default_base_rate_pct": 24.0,
+    "underwriting_roc_auc": 0.8684,
+    "ks_statistic": 0.6126,
+    "brier_score": 0.1158,
+    "expected_calibration_error": 0.049,
+    "model_benchmark": {
+      "calibrated_gbdt_roc_auc": 0.8243,
+      "logistic_baseline_roc_auc": 0.8913,
+      "blended_ensemble_roc_auc": 0.8684
+    },
+    "approval_rate_pct": 53.33,
+    "unfiltered_expected_loss_pct": 12.0,
+    "portfolio_expected_loss_pct": 2.23,
+    "rbi_dlg_cap_pct": 5.0,
+    "dlg_compliant": true
+  }
+}
