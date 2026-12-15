@@ -1,0 +1,330 @@
+"""
+Paytm Galla Autopilot - Autonomous Backend Working-Capital & Treasury Execution Layer.
+
+Grounded in:
+  1. CADENCE (arXiv:2610.38084v1, Oct 27, 2026): Counterparty-level calendar-aware
+     recurrence & "missing expected payment" early-warning detection.
+  2. Bounded Agentic Commerce (Stripe Shared Payment Tokens 2026 + AP2 / ERC-8183,
+     arXiv:2604.15367v2): Cryptographically scoped merchant treasury mandates that
+     autonomously execute ONLY net-positive arbitrage settlements inside strict bounds.
+  3. NPCI UPI MDR Framework (effective Oct 15, 2026): Real-time per-ticket MDR vs.
+     verifiable credit-spread benefit computation.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import threading
+import time
+import uuid
+from datetime import datetime, timezone
+from typing import Any
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from .invoice_parser import InvoiceDeduplicator, parse_gst_invoice_pdf, parse_whatsapp_hinglish_bill, validate_gstin
+from .kfs_and_governance import (
+    FrozenDLGPortfolioTracker,
+    GallaAuditMerkleLedger,
+    render_signed_kfs_pdf,
+    sign_ed25519,
+)
+from .underwriting_optimizer import CashFlowUnderwriter, calculate_npci_2026_upi_mdr
+
+
+# ------------------------------------------------------------------
+# PRIMITIVE 1: CADENCE Counterparty Recurrence & Missing-Payment Detector
+# ------------------------------------------------------------------
+def analyze_counterparty_cadence(
+    streams: list[dict[str, Any]],
+    current_day_index: int = 180,
+) -> dict[str, Any]:
+    """
+    Model each (merchant <-> counterparty, direction) stream independently.
+    Detects:
+      - Exact recurrence cadence (mean & std of inter-arrival days)
+      - Days overdue past expected next arrival
+      - Explicit P(no_further_event / silent_churn) when an expected B2B buyer payment is absent
+      - Upcoming recurring supplier obligations BEFORE any PDF is uploaded!
+    """
+    analyzed: list[dict[str, Any]] = []
+    missing_inflow_risk_inr = 0.0
+    upcoming_7d_obligations_inr = 0.0
+
+    for st in streams:
+        days = sorted(int(d) for d in st["event_days"])
+        amts = [float(a) for a in st["amounts_inr"]]
+        if len(days) < 3:
+            continue
+
+        gaps = [days[i] - days[i - 1] for i in range(1, len(days))]
+        mean_gap = sum(gaps) / len(gaps)
+        std_gap = math.sqrt(sum((g - mean_gap) ** 2 for g in gaps) / len(gaps))
+        expected_next_day = days[-1] + round(mean_gap)
+        days_since_last = current_day_index - days[-1]
+        days_overdue = max(0, current_day_index - expected_next_day)
+        days_until_next = expected_next_day - current_day_index
+        avg_amt = sum(amts[-3:]) / min(3, len(amts))
+
+        # Calendar-aware survival / absence hazard: if overdue beyond mean + 1.5*std, churn probability spikes
+        sigma_eff = max(1.0, std_gap)
+        z_overdue = (days_since_last - mean_gap) / sigma_eff
+        p_absent = 1.0 / (1.0 + math.exp(-max(-10.0, min(10.0, 1.35 * (z_overdue - 1.2))))) if days_overdue > 0 else 0.04
+        p_absent = round(min(0.96, max(0.02, p_absent)), 3)
+
+        direction = str(st["direction"]).upper()
+        status = "ON_SCHEDULE"
+        if direction == "INFLOW" and days_overdue >= 2 and p_absent >= 0.45:
+            status = "MISSING_EXPECTED_INFLOW"
+            missing_inflow_risk_inr += avg_amt * p_absent
+        elif direction == "OUTFLOW" and 0 <= days_until_next <= 7:
+            status = "UPCOMING_RECURRING_OBLIGATION"
+            upcoming_7d_obligations_inr += avg_amt
+
+        analyzed.append({
+            "counterparty": st["counterparty"],
+            "direction": direction,
+            "events_observed": len(days),
+            "cadence_days_mean": round(mean_gap, 1),
+            "cadence_days_std": round(std_gap, 2),
+            "avg_amount_inr": round(avg_amt, 2),
+            "days_until_expected": days_until_next,
+            "days_overdue": days_overdue,
+            "p_absent_or_churn": p_absent,
+            "status": status,
+        })
+
+    return {
+        "method": "CADENCE Counterparty-Level Recurrence & Absence Model (arXiv:2610.38084)",
+        "streams_monitored": len(analyzed),
+        "missing_expected_inflow_risk_inr": round(missing_inflow_risk_inr, 2),
+        "predicted_7d_recurring_obligations_inr": round(upcoming_7d_obligations_inr, 2),
+        "streams": analyzed,
+    }
+
+
+def default_counterparty_streams(merchant_id: str) -> list[dict[str, Any]]:
+    """Realistic recurring B2B buyer inflows & wholesale distributor outflows."""
+    if merchant_id == "M0001":
+        return [
+            {"counterparty": "Corporate IT Reseller (B2B Buyer)", "direction": "INFLOW", "event_days": [120, 134, 148, 162, 174], "amounts_inr": [52000, 54500, 51000, 53000, 52500]},
+            {"counterparty": "Apex Electronics Wholesale", "direction": "OUTFLOW", "event_days": [112, 127, 142, 157, 172], "amounts_inr": [182000, 185000, 190000, 188000, 189728]},
+            {"counterparty": "Shop Lease & Mall Maintenance", "direction": "OUTFLOW", "event_days": [90, 120, 150], "amounts_inr": [42000, 42000, 42000]},
+        ]
+    return [
+        # Regular B2B buyer expected every 7 days (last paid Day 168 -> now Day 180 -> 5 days overdue!)
+        {"counterparty": "City Clinic & Nursing Home (B2B Buyer)", "direction": "INFLOW", "event_days": [140, 147, 154, 161, 168], "amounts_inr": [36000, 38500, 37000, 39000, 38000]},
+        # Regular weekly pharma wholesaler expected in 4 days
+        {"counterparty": "Metro Pharma Distributors Pvt Ltd", "direction": "OUTFLOW", "event_days": [128, 142, 156, 170], "amounts_inr": [158000, 164000, 166000, 169176]},
+        # Monthly shop rent due in 6 days
+        {"counterparty": "Commercial Shop Rent (Auto-Detected)", "direction": "OUTFLOW", "event_days": [96, 126, 156], "amounts_inr": [28000, 28000, 28000]},
+    ]
+
+
+# ------------------------------------------------------------------
+# PRIMITIVE 2: Cryptographically Scoped Galla Treasury Mandate
+#              + Autonomous Backend Guarded Execution Engine
+# ------------------------------------------------------------------
+class ScopedTreasuryAutopilot:
+    """
+    Bounded autonomous execution engine modeled after Stripe Shared Payment Tokens (2026)
+    and AP2/ERC-8183 guarded payment state machines.
+
+    When an e-invoice or WhatsApp supplier bill enters the backend queue, the Autopilot
+    autonomously verifies 6 cryptographic & financial invariants and EITHER:
+      - AUTONOMOUSLY EXECUTES Direct-to-Supplier disbursal (capturing net cash-discount profit)
+      - OR AUTONOMOUSLY ABORTS with exact machine-auditable rejection code!
+    """
+
+    def __init__(self, signing_key: Ed25519PrivateKey) -> None:
+        self._lock = threading.Lock()
+        self.signing_key = signing_key
+        self.reset()
+
+    def reset(self) -> None:
+        with self._lock:
+            self.mandate: dict[str, Any] = {
+                "mandate_id": f"MND-{uuid.uuid4().hex[:8].upper()}",
+                "enabled": True,
+                "max_single_disbursal_inr": 200000.0,
+                "min_net_arbitrage_profit_inr": 1000.0,
+                "max_flex_edi_sweep_pct": 12.0,
+                "require_mod36_gstin": True,
+                "allowed_gstin_allowlist": [
+                    "07AABCM4821K1ZH",  # Metro Pharma Distributors
+                    "06AAECA9124M1ZI",  # Apex Consumer Electronics
+                    "09AAAFB7741D1ZP",  # Bharat FMCG & Grain
+                ],
+                "dlg_hard_abort_el_pct": 4.5,
+                "created_utc": datetime.now(timezone.utc).isoformat(),
+            }
+            self.signed_mandate = sign_ed25519(self.mandate, self.signing_key)
+            self.execution_log: list[dict[str, Any]] = []
+
+    def update_mandate(
+        self,
+        *,
+        enabled: bool | None = None,
+        max_single_disbursal_inr: float | None = None,
+        min_net_arbitrage_profit_inr: float | None = None,
+        max_flex_edi_sweep_pct: float | None = None,
+        allowed_gstins: list[str] | None = None,
+    ) -> dict[str, Any]:
+        with self._lock:
+            if enabled is not None:
+                self.mandate["enabled"] = bool(enabled)
+            if max_single_disbursal_inr is not None:
+                self.mandate["max_single_disbursal_inr"] = max(10000.0, float(max_single_disbursal_inr))
+            if min_net_arbitrage_profit_inr is not None:
+                self.mandate["min_net_arbitrage_profit_inr"] = max(0.0, float(min_net_arbitrage_profit_inr))
+            if max_flex_edi_sweep_pct is not None:
+                self.mandate["max_flex_edi_sweep_pct"] = min(15.0, max(5.0, float(max_flex_edi_sweep_pct)))
+            if allowed_gstins is not None:
+                self.mandate["allowed_gstin_allowlist"] = [g.strip().upper() for g in allowed_gstins if g.strip()]
+            self.mandate["updated_utc"] = datetime.now(timezone.utc).isoformat()
+            self.signed_mandate = sign_ed25519(self.mandate, self.signing_key)
+            return dict(self.signed_mandate)
+
+    def evaluate_and_execute_autonomous(
+        self,
+        *,
+        merchant_profile: dict[str, Any],
+        invoice: dict[str, Any],
+        cliff_gap_inr: float,
+        underwriter: CashFlowUnderwriter,
+        portfolio_el_pct: float,
+        ledger: GallaAuditMerkleLedger,
+        dlg_tracker: FrozenDLGPortfolioTracker,
+        kfs_pdf_cache: dict[str, bytes],
+    ) -> dict[str, Any]:
+        """
+        6-Gate Autonomous Guarded Execution State Machine:
+          G1: Mandate Active & Scoped GSTIN Allowlist Check
+          G2: Official Mod-36 GSTIN Checksum Check
+          G3: SHA-256 Duplicate-Financing Replay Guard
+          G4: RBI Para 23 Portfolio DLG Ceiling (<4.5% safety buffer under 5.0% cap)
+          G5: RBI Para 6 Matched Lender & Disbursal Amount Bound
+          G6: Positive Net Arbitrage Profit Bound (Early Discount - Credit Cost >= min_net_profit)
+        """
+        t0 = time.perf_counter()
+        with self._lock:
+            m = dict(self.mandate)
+
+        gates: list[dict[str, Any]] = []
+        abort_code: str | None = None
+        abort_reason = ""
+
+        gstin = str(invoice.get("supplier_gstin", "")).upper()
+        gstin_valid = bool(invoice.get("gstin_validation", {}).get("fully_valid", False))
+        is_dup = bool(invoice.get("deduplication", {}).get("duplicate_detected", False))
+
+        # Gate 1: Mandate Enabled & Allowlist
+        g1_ok = bool(m["enabled"] and (gstin in m["allowed_gstin_allowlist"]))
+        gates.append({"gate": "G1_SCOPED_MANDATE_ALLOWLIST", "passed": g1_ok, "detail": f"GSTIN {gstin or 'NONE'} in merchant allowlist={g1_ok}"})
+        if not g1_ok and not abort_code:
+            abort_code = "ABORTED_UNALLOWLISTED_COUNTERPARTY" if m["enabled"] else "ABORTED_MANDATE_PAUSED"
+            abort_reason = "Supplier GSTIN is outside the merchant's cryptographically scoped allowlist."
+
+        # Gate 2: Official Mod-36 Checksum
+        gates.append({"gate": "G2_OFFICIAL_MOD36_GSTIN", "passed": gstin_valid, "detail": f"Mod-36 valid={gstin_valid}"})
+        if not gstin_valid and not abort_code:
+            abort_code = "ABORTED_INVALID_MOD36_GSTIN"
+            abort_reason = "Supplier GSTIN failed official Indian Mod-36 15th-character checksum."
+
+        # Gate 3: SHA-256 Duplicate-Financing Guard
+        gates.append({"gate": "G3_SHA256_DUPLICATE_GUARD", "passed": not is_dup, "detail": f"duplicate={is_dup}"})
+        if is_dup and not abort_code:
+            abort_code = "ABORTED_DUPLICATE_FINANCING"
+            abort_reason = "Invoice SHA-256 fingerprint was already financed/queued."
+
+        # Gate 4: RBI Para 23 Portfolio DLG Ceiling
+        g4_ok = portfolio_el_pct < float(m["dlg_hard_abort_el_pct"])
+        gates.append({"gate": "G4_RBI_PARA23_DLG_GUARD", "passed": g4_ok, "detail": f"EL={portfolio_el_pct}% < {m['dlg_hard_abort_el_pct']}%"})
+        if not g4_ok and not abort_code:
+            abort_code = "ABORTED_DLG_CAP_HEADROOM"
+            abort_reason = f"Portfolio EL ({portfolio_el_pct}%) breached autopilot safety buffer."
+
+        # Gate 5 & 6: Match Lowest-APR RBI Para 6 Lender & Verify Net Positive Arbitrage Profit!
+        drawdown_req = max(15000.0, float(cliff_gap_inr))
+        offers_res = underwriter.generate_rbi_para6_multi_lender_offers(
+            merchant_profile,
+            requested_drawdown_inr=drawdown_req,
+            tenor_days=14,
+            early_discount_savings_inr=float(invoice.get("early_payment_savings_inr", 0.0)),
+            direct_to_supplier_gstin=gstin if gstin_valid else "",
+        )
+        offers = offers_res["rbi_para6_unbiased_marketplace_offers"]
+        best = offers[0] if offers else None
+
+        g5_ok = bool(best and float(best["sanctioned_drawdown_inr"]) <= float(m["max_single_disbursal_inr"]) and float(best["optimal_flex_sweep_pct"]) <= float(m["max_flex_edi_sweep_pct"]))
+        gates.append({"gate": "G5_LENDER_AND_SPEND_BOUND", "passed": g5_ok, "detail": f"Best RE={best['lender_re_name'] if best else 'NONE'} | Rs.{best['sanctioned_drawdown_inr'] if best else 0:,.0f}"})
+        if not g5_ok and not abort_code:
+            abort_code = "ABORTED_EXCEEDS_MANDATE_CAP"
+            abort_reason = "No partner RE offer fits within merchant's scoped spend/Flex-EDI bounds."
+
+        net_profit = float(best["net_merchant_profit_inr"]) if best else -9999.0
+        g6_ok = bool(best and net_profit >= float(m["min_net_arbitrage_profit_inr"]))
+        gates.append({"gate": "G6_POSITIVE_ARBITRAGE_PROFIT", "passed": g6_ok, "detail": f"Net Profit Rs.{net_profit:,.2f} >= Rs.{m['min_net_arbitrage_profit_inr']:,.0f}"})
+        if not g6_ok and not abort_code:
+            abort_code = "ABORTED_NEGATIVE_OR_LOW_ARBITRAGE"
+            abort_reason = f"Early cash-discount net profit (Rs.{net_profit:,.2f}) is below merchant's Rs.{m['min_net_arbitrage_profit_inr']:,.0f} profit floor."
+
+        elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        mid = str(merchant_profile["merchant_id"])
+
+        if abort_code is not None:
+            audit = ledger.append("AUTOPILOT_GUARDED_ABORT", mid, {"abort_code": abort_code, "invoice_no": invoice.get("invoice_no"), "gstin": gstin})
+            outcome = {
+                "decision": abort_code,
+                "executed_autonomously": False,
+                "reason": abort_reason,
+                "mandate_id": m["mandate_id"],
+                "gates": gates,
+                "latency_ms": elapsed_ms,
+                "audit_event": audit,
+            }
+        else:
+            assert best is not None
+            loan_id = f"AUTO-{uuid.uuid4().hex[:7].upper()}"
+            disbursal = {
+                "loan_id": loan_id,
+                "status": "DISBURSED_DIRECT_TO_SUPPLIER",
+                "execution_mode": "AUTONOMOUS_SCOPED_MANDATE",
+                "mandate_id": m["mandate_id"],
+                "disbursed_utc": datetime.now(timezone.utc).isoformat(),
+                "merchant_id": mid,
+                "merchant_name": str(merchant_profile.get("shop_name", mid)),
+                "supplier_name": str(invoice.get("supplier_name")),
+                "supplier_gstin": gstin,
+                "supplier_bank_beneficiary": str(invoice.get("supplier_bank_beneficiary")),
+                "invoice_no": str(invoice.get("invoice_no")),
+                "lsp_pool_passthrough": False,
+                **best,
+            }
+            audit = ledger.append(
+                "AUTOPILOT_AUTONOMOUS_DISBURSAL",
+                mid,
+                {"loan_id": loan_id, "lender": best["lender_re_name"], "drawdown_inr": best["sanctioned_drawdown_inr"], "net_profit_inr": net_profit},
+            )
+            signed_kfs = sign_ed25519(disbursal, self.signing_key)
+            kfs_pdf = render_signed_kfs_pdf(disbursal, signed_kfs, audit["merkle_root"])
+            kfs_pdf_cache[loan_id] = kfs_pdf
+            dlg_tracker.record_disbursal(disbursal)
+            outcome = {
+                "decision": "EXECUTED_AUTONOMOUS_DIRECT_SUPPLIER_PAY",
+                "executed_autonomously": True,
+                "reason": f"Captured +Rs.{net_profit:,.2f} net profit via {best['lender_re_name']} direct-to-supplier disbursal.",
+                "mandate_id": m["mandate_id"],
+                "loan_id": loan_id,
+                "kfs_pdf_url": f"/api/v1/galla/kfs/{loan_id}.pdf",
+                "disbursal": disbursal,
+                "gates": gates,
+                "latency_ms": elapsed_ms,
+                "audit_event": audit,
+            }
+
+        with self._lock:
+            self.execution_log.insert(0, outcome)
+            self.execution_log = self.execution_log[:20]
+        return outcome
