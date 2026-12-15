@@ -1,0 +1,94 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: paytm-galla-api
+  labels:
+    app: paytm-galla-api
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: paytm-galla-api
+  template:
+    metadata:
+      labels:
+        app: paytm-galla-api
+    spec:
+      containers:
+        - name: galla-api
+          image: ghcr.io/shashankkumar8/paytm-galla-api:latest
+          ports:
+            - containerPort: 8000
+          env:
+            - name: GALLA_NODE_ID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "384Mi"
+            limits:
+              cpu: "1000m"
+              memory: "768Mi"
+          readinessProbe:
+            httpGet:
+              path: /api/v1/health
+              port: 8000
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /api/v1/health
+              port: 8000
+            initialDelaySeconds: 15
+            periodSeconds: 20
+---
+# Kubernetes DNS Service Discovery (paytm-galla-api.default.svc.cluster.local)
+apiVersion: v1
+kind: Service
+metadata:
+  name: paytm-galla-api
+spec:
+  selector:
+    app: paytm-galla-api
+  ports:
+    - protocol: TCP
+      port: 80
+      targetPort: 8000
+  type: ClusterIP
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: paytm-galla-api-hpa
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: paytm-galla-api
+  minReplicas: 3
+  maxReplicas: 20
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 65
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: rbi-para23-monthly-dlg-disclosure
+spec:
+  schedule: "0 9 5 * *"
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: OnFailure
+          containers:
+            - name: dlg-publisher
+              image: curlimages/curl:8.10.1
+              args: ["-fsS", "-X", "POST", "http://paytm-galla-api/api/v1/sys/cron/trigger/CRON_MONTHLY_RBI_PARA23_DLG"]

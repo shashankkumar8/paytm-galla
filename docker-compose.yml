@@ -1,0 +1,53 @@
+services:
+  nginx-gateway:
+    image: nginx:1.27-alpine
+    ports:
+      - "8080:80"
+    volumes:
+      - ./infra/nginx/api_gateway.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      - galla-api-1
+      - galla-api-2
+
+  galla-api-1:
+    build: ./backend
+    environment:
+      - GALLA_NODE_ID=galla-api-1
+      - DATABASE_URL=postgresql://galla:galla@postgres-primary:5432/paytm_galla
+      - READ_REPLICA_URL=postgresql://galla:galla@postgres-replica:5432/paytm_galla
+      - REDIS_URL=redis://redis:6379/0
+    depends_on:
+      - postgres-primary
+      - redis
+
+  galla-api-2:
+    build: ./backend
+    environment:
+      - GALLA_NODE_ID=galla-api-2
+      - DATABASE_URL=postgresql://galla:galla@postgres-primary:5432/paytm_galla
+      - READ_REPLICA_URL=postgresql://galla:galla@postgres-replica:5432/paytm_galla
+      - REDIS_URL=redis://redis:6379/0
+    depends_on:
+      - postgres-primary
+      - redis
+
+  postgres-primary:
+    image: postgres:16-alpine
+    environment:
+      - POSTGRES_USER=galla
+      - POSTGRES_PASSWORD=galla
+      - POSTGRES_DB=paytm_galla
+    volumes:
+      - ./infra/postgres/01_schema_partitioning_indexes.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
+
+  postgres-replica:
+    image: postgres:16-alpine
+    environment:
+      - POSTGRES_USER=galla
+      - POSTGRES_PASSWORD=galla
+      - POSTGRES_DB=paytm_galla
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
