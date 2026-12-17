@@ -1,6 +1,6 @@
 {
-  "train_seconds": 3.9,
-  "bundle_size_kb": 435.2,
+  "train_seconds": 8.9,
+  "bundle_size_kb": 435.3,
   "forecaster_metrics": {
     "total_panel_rows": 91200,
     "train_rows": 61200,
@@ -19,18 +19,21 @@
     "merchants_trained": 450,
     "merchants_tested": 150,
     "test_default_base_rate_pct": 24.0,
-    "underwriting_roc_auc": 0.8684,
-    "ks_statistic": 0.6126,
-    "brier_score": 0.1158,
-    "expected_calibration_error": 0.049,
+    "underwriting_roc_auc": 0.8794,
+    "ks_statistic": 0.5921,
+    "brier_score": 0.1104,
+    "expected_calibration_error": 0.0449,
     "model_benchmark": {
       "calibrated_gbdt_roc_auc": 0.8243,
       "logistic_baseline_roc_auc": 0.8913,
-      "blended_ensemble_roc_auc": 0.8684
+      "blended_ensemble_roc_auc": 0.8794,
+      "gbdt_blend_weight": 0.35,
+      "linear_blend_weight": 0.65,
+      "small_sample_regularization_note": "Calibration fold selects higher linear weight on 450 synthetic stores to prevent small-sample tree variance; GBDT weight increases automatically on 100k+ live Soundbox cohorts."
     },
-    "approval_rate_pct": 53.33,
-    "unfiltered_expected_loss_pct": 12.0,
-    "portfolio_expected_loss_pct": 2.23,
+    "approval_rate_pct": 51.33,
+    "unfiltered_expected_loss_pct": 12.38,
+    "portfolio_expected_loss_pct": 2.04,
     "synthetic_loss_guardrail_pct": 5.0,
     "loss_guardrail_passed": true,
     "regulatory_dlg_compliance_assessed": false

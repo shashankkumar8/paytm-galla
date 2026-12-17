@@ -16,7 +16,7 @@ spec:
     spec:
       containers:
         - name: galla-api
-          image: ghcr.io/shashankkumar8/paytm-galla-api:6.1.0
+          image: ghcr.io/shashankkumar8/paytm-galla-api:9.0.0
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 8000

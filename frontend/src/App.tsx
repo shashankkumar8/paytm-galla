@@ -4,7 +4,17 @@ import { CashflowFanChart } from "./components/CashflowFanChart";
 import { SplitSettlementAndMdrPanel } from "./components/SplitSettlementAndMdrPanel";
 import { SystemsArchitectureLab } from "./components/SystemsArchitectureLab";
 import { TrustAndRiskPanel } from "./components/TrustAndRiskPanel";
+import { ErrorBoundary } from "./components/ErrorBoundary";
+import { V7GuardrailsPanel } from "./components/V7GuardrailsPanel";
+import { OnGroundShieldPanel } from "./components/OnGroundShieldPanel";
+import { SoundboxMunimCard } from "./components/SoundboxMunimCard";
+import { PipelineRunnerCard } from "./components/PipelineRunnerCard";
+import { ScenarioSimulatorBar, ScenarioPresetItem } from "./components/ScenarioSimulatorBar";
+import { ZeroDebtAndReminderCard } from "./components/ZeroDebtAndReminderCard";
+import { JudgeInspectorDrawer } from "./components/JudgeInspectorDrawer";
+import { CashflowPlanPage } from "./components/CashflowPlanPage";
 import {
+  API_BASE,
   analyzeInvoiceAndCliff,
   disburseToSupplier,
   fetchCollectBeforeCredit,
@@ -13,9 +23,12 @@ import {
   fetchHealth,
   fetchMerchants,
   runAutopilotCycle,
+  fetchV9Scenarios,
+  simulateV9Scenario,
+  exportV9ReadinessSummary,
 } from "./lib/api";
 
-type Page = "overview" | "collections" | "invoices" | "settlement" | "automation" | "engineering" | "governance";
+type Page = "overview" | "plan" | "collections" | "invoices" | "settlement" | "automation" | "engineering" | "governance";
 type Dict = Record<string, any>;
 
 const money = (value: unknown, compact = false) => {
@@ -112,6 +125,13 @@ export default function App() {
   const [reminderText, setReminderText] = useState("");
   const [selectedOffer, setSelectedOffer] = useState(0);
   const [uploadName, setUploadName] = useState("");
+  const [language, setLanguage] = useState<"hinglish" | "english">("hinglish");
+  const [scenarioPresets, setScenarioPresets] = useState<ScenarioPresetItem[]>([]);
+  const [activeScenarioId, setActiveScenarioId] = useState("NORMAL_CYCLE");
+  const [simData, setSimData] = useState<Dict | null>(null);
+  const [simBusy, setSimBusy] = useState(false);
+  const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [legalOpen, setLegalOpen] = useState(false);
 
   const loadDashboard = useCallback(async (merchantId = selectedId) => {
     try {
@@ -134,7 +154,70 @@ export default function App() {
     }
   }, [selectedId]);
 
-  useEffect(() => { loadDashboard("M0000"); }, []);
+  const runScenarioSim = useCallback(async (mid: string, scId: string, lang: "hinglish" | "english", cash?: number) => {
+    setSimBusy(true);
+    try {
+      const res = await simulateV9Scenario({
+        merchant_id: mid,
+        scenario_id: scId,
+        opening_cash_inr: cash,
+        mdr_policy_mode: "CURRENT_ZERO_MDR",
+        language: lang,
+      });
+      setSimData(res);
+    } catch {
+      // Offline handled by primary health banner
+    } finally {
+      setSimBusy(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadDashboard("M0000");
+    fetchV9Scenarios().then((r) => setScenarioPresets(r.scenarios || [])).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (selectedId) {
+      runScenarioSim(selectedId, activeScenarioId, language);
+    }
+  }, [selectedId, activeScenarioId, language, runScenarioSim]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "j") {
+        e.preventDefault();
+        setInspectorOpen((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  const triggerReadinessExport = async (kind: "md" | "json") => {
+    try {
+      const exp = await exportV9ReadinessSummary({
+        merchant_id: selectedId,
+        scenario_id: activeScenarioId,
+        opening_cash_inr: openingCash,
+        mdr_policy_mode: "CURRENT_ZERO_MDR",
+        language,
+      });
+      const content = kind === "md" ? String(exp.summary_markdown) : JSON.stringify(exp.summary_json, null, 2);
+      const mime = kind === "md" ? "text/markdown;charset=utf-8" : "application/json;charset=utf-8";
+      const fname = kind === "md" ? String(exp.filename_md) : String(exp.filename_json);
+      const blob = new Blob([content], { type: mime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = fname;
+      a.click();
+      URL.revokeObjectURL(url);
+      setNotice(`Exported ${fname} (synthetic/sandbox simulation summary).`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not export readiness summary.");
+    }
+  };
 
   const activeMerchant = useMemo(() => merchants.find((m) => String(m.merchant_id) === selectedId) || merchants[0], [merchants, selectedId]);
   const streams = (cadence?.streams || []) as Dict[];
@@ -226,6 +309,7 @@ export default function App() {
 
   const pageMeta: Record<Page, { title: string; subtitle: string }> = {
     overview: { title: "Merchant command centre", subtitle: "A clear view of cash, collections and the next best action." },
+    plan: { title: "Cashflow plan & receivables", subtitle: "Separate baseline cash, buyer open-invoice ledger, recovery what-ifs, actions and partner readiness PDF." },
     collections: { title: "Collections desk", subtitle: "Recover money already earned before recommending new credit." },
     invoices: { title: "Supplier bills & decisions", subtitle: "Turn invoice evidence into an explainable cashflow and funding decision." },
     settlement: { title: "Settlement protection", subtitle: "Test how a flexible collection-linked sweep behaves on strong and slow days." },
@@ -235,34 +319,36 @@ export default function App() {
   };
 
   const navItems: Array<{ id: Page; label: string; icon: string; group: string }> = [
-    { id: "overview", label: "Overview", icon: "grid", group: "WORKSPACE" },
-    { id: "collections", label: "Collections", icon: "wallet", group: "WORKSPACE" },
-    { id: "invoices", label: "Supplier bills", icon: "file", group: "WORKSPACE" },
-    { id: "settlement", label: "Settlement guard", icon: "repeat", group: "WORKSPACE" },
-    { id: "automation", label: "Autopilot & mandate", icon: "sliders", group: "OPERATIONS" },
-    { id: "engineering", label: "Engineering", icon: "activity", group: "OPERATIONS" },
-    { id: "governance", label: "Risk & governance", icon: "shield", group: "OPERATIONS" },
+    { id: "overview", label: "Overview", icon: "grid", group: "CORE DEMO" },
+    { id: "invoices", label: "Supplier bills", icon: "file", group: "CORE DEMO" },
+    { id: "plan", label: "Cashflow plan", icon: "activity", group: "MERCHANT TOOLS" },
+    { id: "collections", label: "Collections", icon: "wallet", group: "MERCHANT TOOLS" },
+    { id: "settlement", label: "Settlement guard", icon: "repeat", group: "MERCHANT TOOLS" },
+    { id: "automation", label: "Autopilot & mandate", icon: "sliders", group: "OPS & RISK LABS" },
+    { id: "engineering", label: "Engineering", icon: "activity", group: "OPS & RISK LABS" },
+    { id: "governance", label: "Risk & governance", icon: "shield", group: "OPS & RISK LABS" },
   ];
 
   const choosePage = (p: Page) => { setPage(p); setMobileNav(false); };
 
   return (
+    <ErrorBoundary>
     <div className="g-shell min-h-screen bg-[#F4F7FB] text-[#152B49]">
       <aside className={`g-sidebar ${mobileNav ? "g-sidebar-open" : ""}`}>
         <div className="flex items-center justify-between px-5 pt-6 pb-7">
           <div className="g-brand"><span className="g-brand-mark">g.</span><span><b>galla</b><small>MERCHANT TREASURY OS</small></span></div>
           <button className="lg:hidden text-white/70" onClick={() => setMobileNav(false)} aria-label="Close navigation"><Icon name="close"/></button>
         </div>
-        <div className="px-4 pb-4"><div className="g-workspace-pill"><span className="g-status-dot"/> DEMO WORKSPACE <span className="ml-auto text-white/40">v6.1</span></div></div>
+        <div className="px-4 pb-4"><div className="g-workspace-pill"><span className="g-status-dot"/> DEMO WORKSPACE <span className="ml-auto text-white/40">v9.0</span></div></div>
         <nav className="px-3">
-          {(["WORKSPACE", "OPERATIONS"] as const).map((group) => <div key={group} className="mb-6">
+          {(["CORE DEMO", "MERCHANT TOOLS", "OPS & RISK LABS"] as const).map((group) => <div key={group} className="mb-5">
             <p className="px-3 pb-2 text-[9px] font-extrabold tracking-[.2em] text-slate-500">{group}</p>
             {navItems.filter((n) => n.group === group).map((item) => <button key={item.id} onClick={() => choosePage(item.id)} className={`g-nav-item ${page === item.id ? "g-nav-active" : ""}`}><Icon name={item.icon}/><span>{item.label}</span>{item.id === "collections" && overdueStream && <span className="ml-auto h-1.5 w-1.5 rounded-full bg-amber-400"/>}</button>)}
           </div>)}
         </nav>
         <div className="mt-auto px-4 pb-5">
           <div className="g-sidebar-note"><div className="flex items-center gap-2 text-xs font-bold text-white"><Icon name="shield" size={15}/> Built for controlled finance</div><p>Decision support and payment previews only. No customer funds move in this prototype.</p></div>
-          <div className="mt-4 flex items-center justify-between px-2 text-[10px] text-slate-500"><span>GALLA PROTOTYPE</span><span>BUILD 6.1.0</span></div>
+          <div className="mt-4 flex items-center justify-between px-2 text-[10px] text-slate-500"><span>GALLA PROTOTYPE</span><span>BUILD 9.0.0</span></div>
         </div>
       </aside>
 
@@ -274,6 +360,8 @@ export default function App() {
           </div>
           <div className="flex items-center gap-2.5">
             <div className={`hidden items-center gap-2 rounded-full px-3 py-2 text-[10px] font-bold sm:flex ${apiOnline ? "bg-emerald-50 text-emerald-700" : "bg-rose-50 text-rose-700"}`}><span className={`h-1.5 w-1.5 rounded-full ${apiOnline ? "bg-emerald-500" : "bg-rose-500"}`}/>{apiOnline ? "API CONNECTED" : "API OFFLINE"}</div>
+            <button type="button" onClick={() => setInspectorOpen(true)} className="hidden md:inline-flex items-center gap-1.5 rounded-full bg-[#071d3d] px-3 py-1.5 text-[10px] font-extrabold text-white hover:bg-[#0c3163]">Judge Inspector</button>
+            <button type="button" onClick={() => setLanguage((v) => v === "hinglish" ? "english" : "hinglish")} className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[10px] font-extrabold text-[#071d3d] hover:bg-slate-100">{language === "hinglish" ? "Hinglish" : "English"}</button>
             <select aria-label="Select merchant" value={selectedId} onChange={(e) => onMerchantChange(e.target.value)} className="g-merchant-select">
               {merchants.map((m) => <option key={String(m.merchant_id)} value={String(m.merchant_id)}>{String(m.shop_name)}</option>)}
             </select>
@@ -309,11 +397,45 @@ export default function App() {
               </div>
             </section>
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-              <MetricCard label="Safe to spend today" value={money(analysis ? cashflow?.safe_to_spend_today_inr : activeMerchant?.baseline_safe_to_spend_inr)} note={analysis ? `After ${String(cashflow?.stacked_invoice_count || 0)} supplier bill(s) were modelled` : "Baseline view before a bill is loaded"} icon="wallet" tone={analysis && cashflow?.cliff_detected ? "red" : "green"}/>
-              <MetricCard label="Buyer cash overdue" value={money(collect?.recoverable_inflow_inr || 0)} note={collect?.overdue_found ? `${collect.days_overdue} days late · reminder not sent` : "No overdue stream detected"} icon="clock" tone={collect?.overdue_found ? "amber" : "green"}/>
-              <MetricCard label="Potential discount" value={invoice ? money(invoice.early_payment_savings_inr) : "-"} note={invoice ? `${invoice.early_payment_discount_pct}% on ${String(invoice.invoice_no)}` : "Load a supplier bill to calculate"} icon="arrowDown" tone="green"/>
-              <MetricCard label="Modelled working-capital gap" value={analysis ? money(cashflow?.working_capital_gap_inr) : "-"} note={analysis ? `Forecast cliff · ${prettyDate(cashflow?.cliff_date)}` : "Awaiting invoice-backed forecast"} icon="alert" tone={analysis && cashflow?.cliff_detected ? "red" : "blue"}/>
+            <ScenarioSimulatorBar
+              activeScenarioId={activeScenarioId}
+              busy={simBusy}
+              presets={scenarioPresets}
+              onSelect={(id) => setActiveScenarioId(id)}
+              onOpenInspector={() => setInspectorOpen(true)}
+              onExportMarkdown={() => triggerReadinessExport("md")}
+            />
+
+            <div className="grid grid-cols-1 gap-3.5 md:grid-cols-3">
+              <MetricCard
+                label="Safe-to-Spend Today"
+                value={money(simData?.pipeline?.cashflow_cliff?.safe_to_spend_today_inr ?? activeMerchant?.baseline_safe_to_spend_inr)}
+                note={`After upcoming supplier bill · Scenario: ${String(simData?.scenario?.label || "Normal Cycle")}`}
+                icon="wallet"
+                tone={Number(simData?.pipeline?.cashflow_cliff?.safe_to_spend_today_inr ?? 1) <= 5000 ? "red" : "green"}
+              />
+              <MetricCard
+                label="Overdue Buyer Cash (0% First)"
+                value={money(simData?.pipeline?.liquidity_waterfall?.recoverable_buyer_cash_inr ?? collect?.recoverable_inflow_inr ?? 0)}
+                note={simData?.relationship_safe_reminder ? `${String(simData.relationship_safe_reminder.buyer_name)} · ${String(simData.relationship_safe_reminder.days_overdue)}d late` : "All recurring buyers on schedule"}
+                icon="clock"
+                tone="amber"
+              />
+              <MetricCard
+                label="Net Supplier Discount vs. Cost"
+                value={
+                  simData?.pipeline?.decision?.sandbox_decision_passed
+                    ? `+${money(simData?.pipeline?.liquidity_waterfall?.modeled_net_profit_inr)}`
+                    : String(simData?.zero_debt_win?.badge || "Protected")
+                }
+                note={
+                  simData?.pipeline?.decision?.sandbox_decision_passed
+                    ? `Discount ${money(simData?.pipeline?.liquidity_waterfall?.potential_discount_savings_inr)} vs cost ${money(simData?.pipeline?.decision?.disbursal?.total_credit_cost_inr)}`
+                    : String(simData?.zero_debt_win?.headline || "No unnecessary credit taken")
+                }
+                icon="arrowDown"
+                tone={simData?.pipeline?.decision?.sandbox_decision_passed ? "green" : "blue"}
+              />
             </div>
 
             <div className="grid grid-cols-1 gap-5 xl:grid-cols-[1.25fr_.75fr]">
@@ -336,10 +458,27 @@ export default function App() {
               </section>
             </div>
 
+            <SoundboxMunimCard
+              merchantId={selectedId}
+              language={language}
+              liveSoundbox={simData?.pipeline?.soundbox_dual_display}
+              liveWaterfall={simData?.pipeline?.liquidity_waterfall}
+              liveMunim={simData?.pipeline?.munim}
+              onAction={(p) => choosePage(p)}
+            />
+            <ZeroDebtAndReminderCard
+              reminder={simData?.relationship_safe_reminder || null}
+              zeroDebtWin={simData?.zero_debt_win || null}
+              decision={simData?.pipeline?.decision || null}
+              slowDayShield={simData?.slow_day_shield || null}
+              onCopy={copyText}
+            />
             {cycle && <CycleResults cycle={cycle}/>}
             {analysis && <section className="g-card p-5"><SectionHeading eyebrow="Latest forecast" title="14-day cash trajectory" detail="Invoice-backed scenario from the forecasting API." right={<Button variant="secondary" onClick={() => choosePage("invoices")}>Open analysis</Button>}/><CashflowFanChart days={forecastDays as any} cliffDate={cashflow?.cliff_date || null} stackedCount={Number(cashflow?.stacked_invoice_count || 1)}/></section>}
             <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-[10px] text-slate-400"><span>Galla is an independent prototype concept; not an official Paytm service.</span><span>Demo data · no real settlement, lending or payment execution</span></div>
           </div>}
+
+          {page === "plan" && <CashflowPlanPage merchantId={selectedId} shopName={String(activeMerchant?.shop_name || "")} onOpenCollections={() => choosePage("collections")} onOpenInvoices={() => choosePage("invoices")} onOpenData={() => choosePage("governance")}/>}
 
           {page === "collections" && <div className="space-y-5">
             <SectionHeading eyebrow="Recovery before credit" title="Turn a missing inflow into an action" detail="Detect recurring buyer payments that have not arrived. Prepare a message for an approved channel; do not assume a reminder was sent or money was received." right={<Pill tone="amber">PREVIEW ONLY</Pill>}/>
@@ -369,21 +508,52 @@ export default function App() {
                 <section className="g-card p-5"><SectionHeading eyebrow="Funding economics" title="Compare the cost, not just the limit" detail="Illustrative lender scenarios generated from synthetic underwriting inputs."/><div className="space-y-2">{offerScenarios.map((o, i) => <button key={String(o.lender_re_name)} onClick={() => setSelectedOffer(i)} className={`g-offer-row w-full text-left ${selectedOffer === i ? "g-offer-selected" : ""}`}><div className="flex items-center justify-between gap-2"><span className="text-xs font-extrabold text-[#183555]">{String(o.lender_re_name)}</span><span className={`h-4 w-4 rounded-full border flex items-center justify-center ${selectedOffer === i ? "border-sky-600" : "border-slate-300"}`}>{selectedOffer === i && <span className="h-2 w-2 rounded-full bg-sky-600"/>}</span></div><div className="mt-2 grid grid-cols-3 gap-2"><div><p className="g-mini-label">Credit cost</p><p className="text-xs font-bold text-slate-700">{money(o.total_credit_cost_inr)}</p></div><div><p className="g-mini-label">Discount saved</p><p className="text-xs font-bold text-emerald-700">{money(o.early_discount_savings_inr)}</p></div><div><p className="g-mini-label">Net benefit</p><p className={`text-xs font-extrabold ${Number(o.net_merchant_profit_inr) > 0 ? "text-emerald-700" : "text-rose-700"}`}>{money(o.net_merchant_profit_inr)}</p></div></div></button>)}</div>
                   {selectedOfferData && <div className="mt-4 rounded-xl bg-[#F2F7FC] p-3.5"><div className="flex items-center justify-between"><p className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">Selected scenario</p><Pill tone="blue">ILLUSTRATIVE</Pill></div><div className="mt-2 flex items-end justify-between"><div><p className="text-[10px] text-slate-500">Modeled drawdown</p><p className="text-lg font-extrabold text-[#173252]">{money(selectedOfferData.sanctioned_drawdown_inr)}</p></div><div className="text-right"><p className="text-[10px] text-slate-500">All-in APR (scenario)</p><p className="text-sm font-extrabold text-[#173252]">{Number(selectedOfferData.kfs_all_in_apr_pct).toFixed(2)}%</p></div></div><Button onClick={createSandboxInstruction} disabled={loading || invoice.deduplication?.duplicate_detected || !invoice.gstin_validation?.fully_valid} className="mt-3 w-full" icon="shield">{loading ? "Creating preview…" : "Create sandbox supplier instruction"}</Button><p className="mt-2 text-[9px] leading-4 text-slate-500">This creates a demo instruction and KFS data preview only. It is not lender sanction, a statutory KFS or a payment transfer.</p></div>}
                 </section></div>
-              {instruction && <section className="g-card border-emerald-200 p-5"><div className="flex flex-wrap items-center justify-between gap-3"><div><Pill tone="green">SANDBOX INSTRUCTION CREATED</Pill><h3 className="mt-2 text-base font-extrabold text-[#173252]">{String(instruction.loan_id || instruction.disbursal?.loan_id || "Instruction recorded")}</h3><p className="mt-1 text-xs text-slate-500">{String(instruction.status || instruction.disbursal?.status || "Created")}</p></div><div className="text-right"><p className="text-[10px] text-slate-500">Real funds moved</p><p className="text-sm font-extrabold text-emerald-700">No</p></div></div><p className="mt-3 text-xs text-slate-600">{String(instruction.next_step || instruction.disbursal?.next_step || "A regulated lender must approve and execute through its contracted payment rail.")}</p></section>}
+              {instruction && <section className="g-card border-emerald-200 p-5"><div className="flex flex-wrap items-center justify-between gap-3"><div><Pill tone="green">SANDBOX INSTRUCTION CREATED</Pill><h3 className="mt-2 text-base font-extrabold text-[#173252]">{String(instruction.loan_id || instruction.disbursal?.loan_id || "Instruction recorded")}</h3><p className="mt-1 text-xs text-slate-500">{String(instruction.status || instruction.disbursal?.status || "Created")}</p></div><div className="flex flex-wrap items-center gap-3"><div className="text-right"><p className="text-[10px] text-slate-500">Real funds moved</p><p className="text-sm font-extrabold text-emerald-700">No</p></div>{Boolean(instruction.kfs_pdf_url) && <a href={`${API_BASE}${String(instruction.kfs_pdf_url)}`} target="_blank" rel="noreferrer" className="rounded-xl bg-[#071d3d] px-3.5 py-2 text-[11px] font-bold text-white hover:bg-[#0c3163]">Download KFS Preview PDF</a>}</div></div><p className="mt-3 text-xs text-slate-600">{String(instruction.next_step || instruction.disbursal?.next_step || "A regulated lender must approve and execute through its contracted payment rail.")}</p></section>}
             </>}
           </div>}
 
           {page === "settlement" && <div className="space-y-5"><SectionHeading eyebrow="Merchant protection" title="Repayment should adapt to real collections" detail="Explore a partner-bank settlement allocation and compare a rigid instalment with a flexible collection-linked sweep."/><SplitSettlementAndMdrPanel merchantId={selectedId}/></div>}
-          {page === "automation" && <div className="space-y-5"><SectionHeading eyebrow="Merchant-controlled automation" title="A mandate is a boundary, not a blank cheque" detail="Change the amount, profit and settlement-sweep limits; then run a transparent 3-case decision workflow."/><AutopilotDaemonPanel merchantId={selectedId} onExecuted={() => loadDashboard(selectedId)}/></div>}
+          {page === "automation" && <div className="space-y-5"><SectionHeading eyebrow="Merchant-controlled automation" title="A mandate is a boundary, not a blank cheque" detail="Change the amount, profit and settlement-sweep limits; then run a transparent 3-case decision workflow."/><PipelineRunnerCard merchantId={selectedId} openingCash={openingCash} language={language}/><AutopilotDaemonPanel merchantId={selectedId} onExecuted={() => loadDashboard(selectedId)}/></div>}
           {page === "engineering" && <div className="space-y-5"><SectionHeading eyebrow="Production engineering evidence" title="Reliability is part of the product" detail="Explore the operational controls that protect money movement: idempotency, retries, compensating actions, concurrency and signed callbacks."/><SystemsArchitectureLab merchantId={selectedId}/></div>}
-          {page === "governance" && <div className="space-y-5"><SectionHeading eyebrow="Trust, risk and data operations" title="Make the controls visible and testable" detail="Upload merchant evidence, inspect purpose-specific consent, stress the model and verify the local audit proof."/><TrustAndRiskPanel merchantId={selectedId} openingCash={openingCash} loanId={String(instruction?.loan_id || instruction?.disbursal?.loan_id || "")} onMerchantAdded={(mid) => loadDashboard(mid)}/></div>}
+          {page === "governance" && <div className="space-y-5"><SectionHeading eyebrow="Trust, risk and data operations" title="Make the controls visible and testable" detail="Upload merchant evidence, inspect purpose-specific consent, stress the model and verify the local audit proof."/><OnGroundShieldPanel merchantId={selectedId} openingCash={openingCash}/><V7GuardrailsPanel merchantId={selectedId}/><TrustAndRiskPanel merchantId={selectedId} openingCash={openingCash} loanId={String(instruction?.loan_id || instruction?.disbursal?.loan_id || "")} onMerchantAdded={(mid) => loadDashboard(mid)}/></div>}
 
-          <footer className="mt-8 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/80 py-4 text-[10px] text-slate-400"><span>Galla · Evidence-first merchant treasury prototype</span><span>Sandbox only · No real funds moved · External integrations not connected</span></footer>
+          <footer className="mt-8 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/80 py-4 text-[10px] text-slate-400"><span>Galla · Evidence-first merchant treasury prototype</span><span className="flex items-center gap-3"><span>Sandbox only · No real funds moved</span><button type="button" onClick={() => setLegalOpen(true)} className="font-bold text-sky-700 underline hover:text-[#071d3d]">Regulatory, DPDP &amp; Sandbox Policy</button></span></footer>
         </main>
       </div>
 
       {reminderOpen && <div className="g-modal-backdrop" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) setReminderOpen(false); }}><div className="g-modal" role="dialog" aria-modal="true" aria-labelledby="reminder-title"><div className="flex items-start justify-between gap-3"><div><p className="text-[10px] font-extrabold uppercase tracking-[.16em] text-sky-700">Collection draft · not sent</p><h3 id="reminder-title" className="mt-1 text-lg font-extrabold text-[#173252]">Buyer payment reminder</h3></div><button onClick={() => setReminderOpen(false)} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"><Icon name="close"/></button></div><p className="mt-4 text-xs leading-5 text-slate-500">Review the wording before using an approved, consented communication channel. No message is sent from this preview.</p><textarea value={reminderText} onChange={(e) => setReminderText(e.target.value)} rows={5} className="mt-4 w-full resize-y rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs leading-5 text-slate-700 outline-none focus:border-sky-400 focus:ring-2 focus:ring-sky-100"/><div className="mt-4 flex flex-wrap justify-end gap-2"><Button variant="secondary" onClick={() => setReminderOpen(false)}>Close</Button><Button icon="copy" onClick={() => copyText(reminderText, "Reminder draft")}>Copy draft</Button></div></div></div>}
+      {legalOpen && (
+        <div className="g-modal-backdrop" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) setLegalOpen(false); }}>
+          <div className="g-modal max-w-xl" role="dialog" aria-modal="true" aria-labelledby="legal-policy-title">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="text-[10px] font-extrabold uppercase tracking-[.16em] text-sky-700">Regulatory, Privacy &amp; Prototype Disclosure</p>
+                <h3 id="legal-policy-title" className="mt-1 text-lg font-extrabold text-[#173252]">Paytm Galla Autopilot v9.0.0 Policy Boundary</h3>
+              </div>
+              <button type="button" onClick={() => setLegalOpen(false)} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100" aria-label="Close policy dialog"><Icon name="close"/></button>
+            </div>
+            <div className="mt-4 space-y-2.5 text-xs leading-5 text-slate-600">
+              <p><b className="text-[#173252]">Sandbox Status:</b> Independent hackathon prototype using synthetic merchant histories, sample GST invoices, and sandbox adapters. No real funds, lender sanctions, bank transfers, RBIH ULI calls, or live WhatsApp messages are executed.</p>
+              <p><b className="text-[#173252]">RBI Digital Lending Directions 2025:</b> Contracted Regulated Entities (REs) own KYC, underwriting, sanction, statutory KFS, and direct fund flows. DLG is strictly prohibited on revolving credit lines and capped at 5% on discrete closed-end portfolios.</p>
+              <p><b className="text-[#173252]">DPDP Act &amp; Rules 2025:</b> Granular purpose-specific consent, data minimization, and erasure previews are built proactively ahead of the May 13, 2027 substantive commencement tranche.</p>
+              <p><b className="text-[#173252]">Tax &amp; Legal Disclaimer:</b> Section 58 presumptive tax tracking, GST commingling separation, and 72-hour hold/lien release checklists are deterministic educational previews only and do not constitute CA tax or legal advice.</p>
+            </div>
+            <div className="mt-5 flex justify-end">
+              <Button variant="primary" onClick={() => setLegalOpen(false)}>Understood</Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <JudgeInspectorDrawer
+        open={inspectorOpen}
+        onClose={() => setInspectorOpen(false)}
+        simData={simData}
+        onExportJson={() => triggerReadinessExport("json")}
+        onExportMarkdown={() => triggerReadinessExport("md")}
+      />
     </div>
+    </ErrorBoundary>
   );
 }
 

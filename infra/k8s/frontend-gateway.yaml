@@ -14,7 +14,7 @@ spec:
     spec:
       containers:
         - name: frontend
-          image: ghcr.io/shashankkumar8/paytm-galla-frontend:6.1.0
+          image: ghcr.io/shashankkumar8/paytm-galla-frontend:9.0.0
           ports:
             - containerPort: 80
           readinessProbe:

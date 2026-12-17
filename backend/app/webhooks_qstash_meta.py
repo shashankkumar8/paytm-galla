@@ -1,6 +1,6 @@
 """
 External integration adapters and cryptographic webhook verification:
-  1. Meta WhatsApp Cloud API (Graph API v26.0, verified Oct 2026):
+  1. Meta WhatsApp Cloud API (Graph API v27.0, verified Dec 2026):
      - Utility Template Payload Builder (Collect-Before-Credit, Supplier Payment Update, Slow-Day Scenario)
      - Inbound Webhook GET hub.challenge verification + POST X-Hub-Signature-256 HMAC-SHA256 check
   2. Upstash QStash Serverless Queue / Scheduled Delivery Adapter:
@@ -22,7 +22,7 @@ import urllib.request
 from datetime import datetime, timezone
 from typing import Any
 
-META_GRAPH_API_VERSION = os.getenv("META_GRAPH_API_VERSION", "v26.0")
+META_GRAPH_API_VERSION = os.getenv("META_GRAPH_API_VERSION", "v27.0")
 
 
 def sign_hmac_sha256(secret: str, raw_body: bytes) -> str:
@@ -47,7 +47,7 @@ def build_meta_whatsapp_template_payload(
     dynamic_url_suffix: str | None = None,
 ) -> dict[str, Any]:
     """
-    Construct exact Meta Graph API v26.0 WhatsApp Cloud API Utility Template payload
+    Construct exact Meta Graph API v27.0 WhatsApp Cloud API Utility Template payload
     (required for business-initiated messages outside the 24-hour customer service window).
     """
     components: list[dict[str, Any]] = [
@@ -79,7 +79,7 @@ def build_meta_whatsapp_template_payload(
 
 def dispatch_meta_whatsapp_template(payload: dict[str, Any]) -> dict[str, Any]:
     """
-    Sends to live Meta Graph API v26.0 if META_WA_ACCESS_TOKEN & META_WA_PHONE_NUMBER_ID
+    Sends to live Meta Graph API v27.0 if META_WA_ACCESS_TOKEN & META_WA_PHONE_NUMBER_ID
     are configured; otherwise runs deterministic dry-run returning exact signed request shape.
     """
     token = os.getenv("META_WA_ACCESS_TOKEN", "").strip()

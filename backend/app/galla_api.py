@@ -13,7 +13,7 @@ import json
 import threading
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -25,7 +25,8 @@ import os
 from fastapi import FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 import asyncio
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, Field
 
@@ -35,7 +36,9 @@ from .cashflow_forecaster import (
     generate_merchant_panel,
     parse_uploaded_merchant_csv,
 )
+from .cashflow_product import build_cashflow_plan
 from .invoice_parser import InvoiceDeduplicator, parse_gst_invoice_pdf, parse_whatsapp_hinglish_bill
+from .receivable_ledger import parse_receivable_ledger_csv
 from .kfs_and_governance import (
     FrozenDLGPortfolioTracker,
     GallaAuditMerkleLedger,
@@ -65,12 +68,34 @@ from .saga_and_locks import (
 )
 from .treasury_autopilot import ScopedTreasuryAutopilot, analyze_counterparty_cadence, default_counterparty_streams
 from .webhooks_qstash_meta import (
+    META_GRAPH_API_VERSION,
     build_meta_whatsapp_template_payload,
     build_qstash_publish_headers,
     dispatch_meta_whatsapp_template,
     verify_meta_hub_signature,
     verify_qstash_signature,
     extract_meta_whatsapp_messages,
+)
+from .observability import MetricsRegistry, attach_production_middleware
+from .paytm_core_guards import (
+    build_munim_behavioral_nudge,
+    build_paytm_split_instruction_contract,
+    evaluate_four_truth_domains,
+    evaluate_supplier_collusion_risk,
+    evaluate_versioned_upi_mdr,
+    validate_dlg_facility_structure,
+)
+from .pipeline_orchestrator import run_treasury_pipeline, simulate_paytm_adaptation_pnl
+from .galla_ground_truth import (
+    classify_commingled_upi_ledger,
+    evaluate_hold_lien_and_audio_guard,
+    evaluate_section58_digital_shield,
+    sample_commingled_transactions,
+)
+from .scenario_simulator import (
+    build_readiness_summary_export,
+    list_scenario_presets,
+    run_interactive_scenario,
 )
 from .persistence import HybridCache, RuntimeStore
 from .underwriting_optimizer import (
@@ -83,12 +108,14 @@ from .underwriting_optimizer import (
 APP_ENV = os.getenv("APP_ENV", "development").lower()
 app = FastAPI(
     title="Paytm Galla Autopilot - Merchant Treasury & Working-Capital Platform",
-    version="6.1.0",
+    version="9.0.0",
     description="Evidence-first merchant treasury decisioning with a clearly isolated sandbox execution rail.",
 )
 ALLOWED_ORIGINS = [v.strip() for v in os.getenv(
     "CORS_ALLOWED_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173,http://localhost:8080"
 ).split(",") if v.strip()]
+metrics_registry = MetricsRegistry()
+attach_production_middleware(app, metrics_registry)
 app.add_middleware(CORSMiddleware, allow_origins=ALLOWED_ORIGINS, allow_methods=["GET", "POST", "OPTIONS"], allow_headers=["Content-Type", "Authorization", "X-Idempotency-Key", "X-Hub-Signature-256", "Upstash-Signature"], allow_credentials=False)
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
@@ -204,7 +231,7 @@ if APP_ENV == "production":
 
 read_cache = TTLLRUCache(maxsize=512, default_ttl_sec=20.0)
 partner_re_cb = CircuitBreaker(name="partner-re-disbursal-gateway", failure_threshold=3, recovery_timeout_sec=4.0)
-meta_wa_cb = CircuitBreaker(name="meta-whatsapp-v26-cloud", failure_threshold=3, recovery_timeout_sec=4.0)
+meta_wa_cb = CircuitBreaker(name=f"meta-whatsapp-{META_GRAPH_API_VERSION}-cloud", failure_threshold=3, recovery_timeout_sec=4.0)
 event_bus = EventBus()
 dispatch_queue = DurableMessageQueueWithDLQ(name="galla-qstash-dispatch", max_retries=2)
 lock_manager = DistributedLockManager()
@@ -273,7 +300,7 @@ def health() -> dict[str, Any]:
     return {
         "status": "OK",
         "product": "Paytm Galla Autopilot",
-        "version": "6.1.0",
+        "version": "9.0.0",
         "boot_load_ms": boot_load_ms,
         "forecaster_metrics": forecaster_metrics,
         "underwriter_metrics": underwriter_metrics,
@@ -313,12 +340,14 @@ async def upload_merchant_csv(
     shop_name: str = Form(default="Custom Live Store"),
     segment: str = Form(default="KIRANA_WHOLESALE"),
     tenure_months: int = Form(default=10),
+    opening_cash_inr: float | None = Form(default=None, ge=0),
     file: UploadFile = File(...),
 ) -> dict[str, Any]:
     raw = await file.read()
     try:
         hist_df, meta = parse_uploaded_merchant_csv(
-            raw, shop_name=shop_name, segment=segment, tenure_months=tenure_months
+            raw, shop_name=shop_name, segment=segment, tenure_months=tenure_months,
+            opening_cash_inr=opening_cash_inr,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -813,11 +842,12 @@ async def api_autopilot_live_stream(merchant_id: str = Query(default="M0000")) -
     cycle = api_execute_autopilot_cycle(merchant_id=merchant_id)
     cadence = cycle["cadence_early_warning"]
     ev1, ev2, ev3 = cycle["sandbox_events"]
+    overdue_s = next((s for s in cadence["streams"] if s["status"] == "MISSING_EXPECTED_INFLOW"), None)
 
     async def _gen():
         timeline = [
             {"step": 1, "stage": "SOUNDBOX_TICK", "severity": "INFO", "title": "Sample merchant payment event: Rs. 3,400", "detail": "Synthetic event for demonstration; MDR and underwriting inputs are policy-configurable."},
-            {"step": 2, "stage": "CADENCE_WARNING", "severity": "AMBER", "title": f"CADENCE Missing Payment Alert: City Clinic B2B Buyer 5 Days Overdue (P_churn=0.88)", "detail": f"Missing inflow risk: Rs.{cadence['missing_expected_inflow_risk_inr']:,.0f} | Upcoming 7d obligations: Rs.{cadence['predicted_7d_recurring_obligations_inr']:,.0f}"},
+            {"step": 2, "stage": "CADENCE_WARNING", "severity": "AMBER", "title": (f"Overdue Buyer Alert: {overdue_s['counterparty']} {overdue_s['days_overdue']}d late (P={overdue_s['p_absent_or_churn']})" if overdue_s else "All Recurring Buyers On Schedule"), "detail": f"Missing inflow risk: Rs.{cadence['missing_expected_inflow_risk_inr']:,.0f} | Upcoming 7d obligations: Rs.{cadence['predicted_7d_recurring_obligations_inr']:,.0f}"},
             {"step": 3, "stage": "SANDBOX_INSTRUCTION", "severity": "SUCCESS", "title": f"{ev1['decision']} ({ev1.get('loan_id', '')})", "detail": ev1["reason"], "kfs_pdf_url": ev1.get("kfs_pdf_url", ""), "latency_ms": ev1["latency_ms"]},
             {"step": 4, "stage": "AUTOPILOT_ABORT", "severity": "BLOCKED", "title": f"{ev2['decision']}", "detail": ev2["reason"], "latency_ms": ev2["latency_ms"]},
             {"step": 5, "stage": "AUTOPILOT_ABORT", "severity": "BLOCKED", "title": f"{ev3['decision']}", "detail": ev3["reason"], "latency_ms": ev3["latency_ms"]},
@@ -1230,7 +1260,7 @@ def api_simulate_signed_webhooks() -> dict[str, Any]:
         callback_url=QSTASH_CALLBACK_URL or "https://galla.example/api/v1/webhooks/qstash/dispatch",
     )
     return {
-        "meta_graph_api_version": "v26.0",
+        "meta_graph_api_version": META_GRAPH_API_VERSION,
         "meta_hmac_valid_body": verify_meta_hub_signature(META_APP_SECRET, sample_body, meta_sig),
         "meta_hmac_tampered_body": verify_meta_hub_signature(META_APP_SECRET, sample_body + b" ", meta_sig),
         "qstash_headers": qstash_headers,
@@ -1267,3 +1297,644 @@ async def ws_galla_telemetry(websocket: WebSocket) -> None:
             await asyncio.sleep(1.5)
     except WebSocketDisconnect:
         return
+
+
+# ------------------------------------------------------------------
+# V7.0 APEX ROUTES: OBSERVABILITY, 4-TRUTH DOMAINS, CLOSED-END DLG,
+#                   ANTI-COLLUSION, PAYTM SPLIT SCHEMA, MDR & MUNIM
+# ------------------------------------------------------------------
+class DlgFacilityCheckRequest(BaseModel):
+    facility_type: str = "REVOLVING_CREDIT_LINE"
+    requested_dlg_cover_pct: float = 5.0
+    tenor_days: int = 14
+
+
+class FourTruthEventItem(BaseModel):
+    txn_ref: str
+    amount_inr: float = Field(gt=0)
+    payment_status: str = "SUCCESS"
+    soundbox_ack_received: bool = True
+    settlement_status: str = "SETTLED_UTR"
+    utr: str = ""
+
+
+class FourTruthRequest(BaseModel):
+    settled_opening_bank_cash_inr: float = 55000.0
+    events: list[FourTruthEventItem]
+
+
+class AntiCollusionRequest(BaseModel):
+    supplier_gstin: str = "07AABCM4821K1ZH"
+    invoice_no: str = "MPD-2026-8841"
+    invoice_amount_inr: float = 169176.0
+    observed_past_payouts: int = 4
+    days_since_first_seen: int = 56
+    historical_avg_invoice_inr: float = 162000.0
+
+
+class PaytmSplitContractRequest(BaseModel):
+    parent_mid: str = "PAYTM_PARENT_MID_001"
+    order_id: str = "ORD_20261219_001"
+    vendor_child_mid: str = "PAYTM_VENDOR_MID_042"
+    gross_order_inr: float = Field(default=10000.0, gt=0)
+    vendor_share_pct: float = Field(default=85.0, ge=0, le=100)
+    fee_percentage_from_vendor: float = Field(default=2.0, ge=0, le=100)
+    refund_amount_inr: float | None = None
+
+
+class VersionedMdrRequest(BaseModel):
+    ticket_inr: float = Field(default=5000.0, ge=0)
+    policy_mode: str = "CURRENT_ZERO_MDR"
+    is_p2pm_exempt: bool = False
+    mcc: str = "5411"
+
+
+@app.get("/metrics")
+def prometheus_metrics() -> Response:
+    return Response(content=metrics_registry.render_prometheus_text(), media_type="text/plain; version=0.0.4")
+
+
+@app.get("/api/v1/ready")
+def readiness_probe() -> dict[str, Any]:
+    integ = ledger.verify_integrity()
+    ready = bool(forecaster.models and underwriter.gbdt_model is not None and integ.get("valid"))
+    return {
+        "ready": ready,
+        "version": "9.0.0",
+        "node_id": NODE_ID,
+        "audit_chain_valid": integ.get("valid", False),
+        "leader_active": leader_cron.is_leader,
+        "database_backend": runtime_store.dialect,
+    }
+
+
+@app.post("/api/v1/v7/dlg-facility-check")
+def api_v7_dlg_facility_check(req: DlgFacilityCheckRequest) -> dict[str, Any]:
+    return validate_dlg_facility_structure(
+        facility_type=req.facility_type,
+        requested_dlg_cover_pct=req.requested_dlg_cover_pct,
+        tenor_days=req.tenor_days,
+    )
+
+
+@app.post("/api/v1/v7/four-truth-reconcile")
+def api_v7_four_truth_reconcile(req: FourTruthRequest) -> dict[str, Any]:
+    return evaluate_four_truth_domains(
+        [e.model_dump() for e in req.events],
+        settled_opening_bank_cash_inr=req.settled_opening_bank_cash_inr,
+    )
+
+
+@app.post("/api/v1/v7/anti-collusion-check")
+def api_v7_anti_collusion_check(req: AntiCollusionRequest) -> dict[str, Any]:
+    return evaluate_supplier_collusion_risk(
+        supplier_gstin=req.supplier_gstin,
+        invoice_no=req.invoice_no,
+        invoice_amount_inr=req.invoice_amount_inr,
+        observed_past_payouts=req.observed_past_payouts,
+        days_since_first_seen=req.days_since_first_seen,
+        historical_avg_invoice_inr=req.historical_avg_invoice_inr,
+    )
+
+
+@app.post("/api/v1/v7/paytm-split-contract")
+def api_v7_paytm_split_contract(req: PaytmSplitContractRequest) -> dict[str, Any]:
+    return build_paytm_split_instruction_contract(
+        parent_mid=req.parent_mid,
+        order_id=req.order_id,
+        vendor_child_mid=req.vendor_child_mid,
+        gross_order_inr=req.gross_order_inr,
+        vendor_share_pct=req.vendor_share_pct,
+        fee_percentage_from_vendor=req.fee_percentage_from_vendor,
+        refund_amount_inr=req.refund_amount_inr,
+    )
+
+
+@app.post("/api/v1/v7/mdr-policy-eval")
+def api_v7_mdr_policy_eval(req: VersionedMdrRequest) -> dict[str, Any]:
+    return evaluate_versioned_upi_mdr(
+        ticket_inr=req.ticket_inr,
+        policy_mode=req.policy_mode,
+        is_p2pm_exempt=req.is_p2pm_exempt,
+        mcc=req.mcc,
+    )
+
+
+@app.get("/api/v1/v7/munim-brief/{merchant_id}")
+def api_v7_munim_brief(merchant_id: str, alerts_sent_today: int = Query(default=0, ge=0, le=20)) -> dict[str, Any]:
+    with _state_lock:
+        prof = merchant_profiles.get(merchant_id, merchant_profiles["M0000"])
+    hist = merchant_histories[merchant_id if merchant_id in merchant_histories else "M0000"]
+    baseline = forecaster.forecast_14_days_and_cliff(hist, opening_cash_inr=float(prof["opening_cash"]), scheduled_invoices=[])
+    cadence = analyze_counterparty_cadence(default_counterparty_streams(merchant_id), current_day_index=180)
+    return build_munim_behavioral_nudge(
+        shop_name=str(prof["shop_name"]),
+        bank_balance_inr=float(prof["opening_cash"]),
+        upcoming_7d_obligations_inr=float(cadence["predicted_7d_recurring_obligations_inr"]),
+        overdue_buyer_recoverable_inr=float(cadence["missing_expected_inflow_risk_inr"]),
+        safe_to_spend_p10_inr=float(baseline["safe_to_spend_today_inr"]),
+        alerts_sent_today=alerts_sent_today,
+    )
+
+
+
+# ------------------------------------------------------------------
+# V8.0 UNIFIED PIPELINE & PAYTM ADAPTATION ROUTES
+# ------------------------------------------------------------------
+class UnifiedPipelineRequest(BaseModel):
+    merchant_id: str = "M0000"
+    opening_cash_inr: float | None = None
+    use_merchant_fixture_pdf: bool = True
+    whatsapp_message_text: str | None = None
+    facility_type: str = "CLOSED_END_INVOICE_DRAWDOWN"
+    requested_dlg_cover_pct: float = 4.5
+    mdr_policy_mode: str = "CURRENT_ZERO_MDR"
+    language: str = "hinglish"
+    alerts_sent_today: int = 0
+    encumbered_cash_inr: float = Field(default=0.0, ge=0)
+
+
+class PaytmImpactRequest(BaseModel):
+    addressable_stores: int = Field(default=1000000, ge=1000, le=20000000)
+    adoption_pct: float = Field(default=10.0, ge=0.5, le=40.0)
+    avg_monthly_invoice_draw_inr: float = Field(default=85000.0, ge=5000.0, le=500000.0)
+    partner_dist_take_rate_pct: float = Field(default=2.0, ge=0.2, le=6.0)
+    dlg_loss_reduction_bps: int = Field(default=60, ge=0, le=300)
+
+
+@app.post("/api/v1/galla/pipeline/run")
+def api_v8_run_unified_pipeline(req: UnifiedPipelineRequest) -> dict[str, Any]:
+    """Single-call 8-stage end-to-end treasury pipeline returning waterfall, Soundbox brief & 8-gate trace."""
+    with _state_lock:
+        if req.merchant_id not in merchant_profiles:
+            raise HTTPException(status_code=404, detail=f"Merchant not found: {req.merchant_id}")
+        prof = dict(merchant_profiles[req.merchant_id])
+        hist = merchant_histories[req.merchant_id]
+
+    pdf_bytes: bytes | None = None
+    if req.use_merchant_fixture_pdf and not req.whatsapp_message_text:
+        fname = Path(str(prof.get("default_invoice", "01_metro_pharma_gst_invoice.pdf"))).name
+        fpath = FIXTURES_DIR / fname
+        if not fpath.is_file():
+            fpath = FIXTURES_DIR / "01_metro_pharma_gst_invoice.pdf"
+        pdf_bytes = fpath.read_bytes()
+
+    return run_treasury_pipeline(
+        merchant_profile=prof,
+        history_df=hist,
+        forecaster=forecaster,
+        underwriter=underwriter,
+        autopilot=autopilot,
+        ledger=ledger,
+        dlg_tracker=dlg_tracker,
+        kfs_pdf_cache=kfs_pdf_cache,
+        portfolio_el_pct=float(underwriter_metrics["portfolio_expected_loss_pct"]),
+        opening_cash_inr=req.opening_cash_inr,
+        invoice_pdf_bytes=pdf_bytes,
+        whatsapp_message_text=req.whatsapp_message_text,
+        facility_type=req.facility_type,
+        requested_dlg_cover_pct=req.requested_dlg_cover_pct,
+        mdr_policy_mode=req.mdr_policy_mode,
+        language=req.language,
+        alerts_sent_today=req.alerts_sent_today,
+        encumbered_cash_inr=req.encumbered_cash_inr,
+    )
+
+
+@app.post("/api/v1/v8/paytm-impact-sim")
+def api_v8_paytm_impact_sim(req: PaytmImpactRequest) -> dict[str, Any]:
+    """Transparent assumption-labelled bottom-up Paytm adaptation P&L simulator."""
+    return simulate_paytm_adaptation_pnl(**req.model_dump())
+
+
+@app.get("/api/v1/v8/soundbox-preview/{merchant_id}")
+def api_v8_soundbox_preview(merchant_id: str, language: str = Query(default="hinglish")) -> dict[str, Any]:
+    """Dual-display AI Soundbox daily Munim card for any merchant profile in Hinglish or English."""
+    with _state_lock:
+        if merchant_id not in merchant_profiles:
+            raise HTTPException(status_code=404, detail=f"Merchant not found: {merchant_id}")
+        prof = dict(merchant_profiles[merchant_id])
+        hist = merchant_histories[merchant_id]
+    fname = Path(str(prof.get("default_invoice", "01_metro_pharma_gst_invoice.pdf"))).name
+    fpath = FIXTURES_DIR / fname
+    pdf_bytes = fpath.read_bytes() if fpath.is_file() else None
+    out = run_treasury_pipeline(
+        merchant_profile=prof,
+        history_df=hist,
+        forecaster=forecaster,
+        underwriter=underwriter,
+        autopilot=autopilot,
+        ledger=ledger,
+        dlg_tracker=dlg_tracker,
+        kfs_pdf_cache=kfs_pdf_cache,
+        portfolio_el_pct=float(underwriter_metrics["portfolio_expected_loss_pct"]),
+        invoice_pdf_bytes=pdf_bytes,
+        language=language,
+    )
+    return {
+        "merchant_id": merchant_id,
+        "soundbox_dual_display": out["soundbox_dual_display"],
+        "munim": out["munim"],
+        "liquidity_waterfall": out["liquidity_waterfall"],
+    }
+
+
+
+# ------------------------------------------------------------------
+# ------------------------------------------------------------------
+# CASHFLOW-FIRST LEDGER, WHAT-IF PLAN, PARTNER READINESS PDF & ACTIONS
+# ------------------------------------------------------------------
+class CashflowActionCreateRequest(BaseModel):
+    merchant_id: str = Field(min_length=1, max_length=100)
+    action_type: str = Field(min_length=3, max_length=48)
+    title: str = Field(min_length=3, max_length=180)
+    description: str = Field(default="", max_length=1000)
+    payload: dict[str, Any] = Field(default_factory=dict)
+    idempotency_key: str = Field(min_length=8, max_length=180)
+
+
+class CashflowActionTransitionRequest(BaseModel):
+    expected_version: int = Field(ge=1)
+    to_status: str = Field(min_length=3, max_length=24)
+    actor: str = Field(default="MERCHANT", min_length=3, max_length=48)
+    note: str = Field(default="", max_length=1000)
+
+
+@app.post("/api/v1/galla/receivables/{merchant_id}/upload")
+async def upload_receivable_ledger(merchant_id: str, file: UploadFile = File(...)) -> dict[str, Any]:
+    """Import a merchant-provided buyer invoice ledger; records remain unverified evidence."""
+    with _state_lock:
+        if merchant_id not in merchant_profiles:
+            raise HTTPException(status_code=404, detail=f"Merchant not found: {merchant_id}")
+    raw = await file.read()
+    try:
+        records, summary = parse_receivable_ledger_csv(raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    saved = runtime_store.replace_merchant_receivables(merchant_id, records, summary["source_file_sha256"])
+    audit = ledger.append("MERCHANT_RECEIVABLE_LEDGER_IMPORTED", merchant_id, {
+        "source_file_sha256": summary["source_file_sha256"],
+        "rows_received": summary["rows_received"],
+        "overdue_invoice_count": summary["overdue_invoice_count"],
+    })
+    runtime_cache.invalidate(f"galla:cashflow-plan:{merchant_id}")
+    return {
+        "merchant_id": merchant_id, "summary": summary, "persistence": saved,
+        "audit_event": audit, "verification_status": "MERCHANT_PROVIDED_UNVERIFIED",
+        "payment_verified": False, "cash_balance_changed": False,
+    }
+
+
+@app.get("/api/v1/galla/receivables/{merchant_id}")
+def list_receivable_ledger(merchant_id: str) -> dict[str, Any]:
+    with _state_lock:
+        if merchant_id not in merchant_profiles:
+            raise HTTPException(status_code=404, detail=f"Merchant not found: {merchant_id}")
+    items = runtime_store.list_merchant_receivables(merchant_id)
+    return {
+        "merchant_id": merchant_id, "items": items,
+        "verification_status": "MERCHANT_PROVIDED_UNVERIFIED" if items else "NO_LEDGER_UPLOADED",
+    }
+
+
+@app.get("/api/v1/galla/cashflow-plan/{merchant_id}")
+def api_cashflow_plan(
+    merchant_id: str,
+    minimum_cash_buffer_inr: float = Query(default=15000.0, ge=0, le=10000000),
+    demand_shock_pct: float = Query(default=0.0, ge=-80.0, le=100.0),
+    scenario_recovery_inr: float = Query(default=0.0, ge=0, le=100000000),
+    scenario_recovery_day: int = Query(default=1, ge=1, le=14),
+) -> dict[str, Any]:
+    """Return an explainable 14-day cash plan; receivables remain scenario-only until reconciled."""
+    with _state_lock:
+        if merchant_id not in merchant_profiles or merchant_id not in merchant_histories:
+            raise HTTPException(status_code=404, detail=f"Merchant not found: {merchant_id}")
+        merchant = dict(merchant_profiles[merchant_id])
+        history = merchant_histories[merchant_id].copy()
+        queued_invoices = list(stacked_invoices_by_merchant.get(merchant_id, []))
+
+    imported_receivables = runtime_store.list_merchant_receivables(merchant_id)
+    if imported_receivables:
+        streams: list[dict[str, Any]] = []
+        for item in imported_receivables:
+            if float(item.get("outstanding_inr", 0.0)) <= 0 or item.get("status") not in {"OPEN", "PART_PAID"}:
+                continue
+            due = date.fromisoformat(str(item["due_date"]))
+            days_overdue = max(0, (date.today() - due).days)
+            streams.append({
+                "direction": "INFLOW",
+                "status": "MISSING_EXPECTED_INFLOW" if days_overdue > 0 else "EXPECTED_INFLOW",
+                "avg_amount_inr": float(item["outstanding_inr"]),
+                "counterparty": str(item["buyer_name"]),
+                "invoice_no": str(item["invoice_no"]),
+                "due_date": str(item["due_date"]),
+                "days_overdue": days_overdue,
+                "p_absent_or_churn": None,
+                "verification_status": "MERCHANT_PROVIDED_UNVERIFIED",
+                "source": "MERCHANT_UPLOADED_RECEIVABLE_LEDGER",
+            })
+        overdue_sum = round(sum(x["avg_amount_inr"] for x in streams if x["status"] == "MISSING_EXPECTED_INFLOW"), 2)
+        cadence = {
+            "streams": streams, "source": "MERCHANT_UPLOADED_RECEIVABLE_LEDGER",
+            "import_summary": {
+                "rows": len(imported_receivables),
+                "open_invoice_count": sum(1 for x in imported_receivables if x["status"] in {"OPEN", "PART_PAID"} and x["outstanding_inr"] > 0),
+                "overdue_invoice_count": sum(1 for x in streams if x["status"] == "MISSING_EXPECTED_INFLOW"),
+                "overdue_outstanding_inr": overdue_sum,
+                "source_file_sha256": imported_receivables[0].get("source_file_sha256"),
+            },
+        }
+    elif merchant_id.startswith("CUSTOM_"):
+        cadence = {"streams": [], "source": "NO_RECEIVABLE_LEDGER_UPLOADED"}
+    else:
+        cadence = analyze_counterparty_cadence(default_counterparty_streams(merchant_id), current_day_index=180)
+        cadence["source"] = "SYNTHETIC_DEMO_COUNTERPARTY_STREAMS"
+
+    last_date = date.fromisoformat(str(history["txn_date"].iloc[-1]))
+    scheduled = list(queued_invoices)
+    invoice_supplier_names = {
+        " ".join(str(inv.get("supplier_name", "")).casefold().split())
+        for inv in queued_invoices
+    }
+    for stream in cadence.get("streams", []):
+        if stream.get("direction") != "OUTFLOW":
+            continue
+        due_in_days = int(stream.get("days_until_expected", 99))
+        if 0 <= due_in_days <= 14:
+            supplier = str(stream.get("counterparty", "Recurring obligation"))
+            normalized = " ".join(supplier.casefold().split())
+            if any(normalized in name or name in normalized for name in invoice_supplier_names if name):
+                continue
+            scheduled.append({
+                "supplier_name": supplier,
+                "invoice_no": f"RECURRING-{merchant_id}-{due_in_days}",
+                "amount_inr": float(stream.get("avg_amount_inr", 0.0)),
+                "due_date": (last_date + timedelta(days=due_in_days)).isoformat(),
+                "source": "RECURRING_CADENCE_DEMO",
+            })
+
+    opening_cash = float(merchant.get("opening_cash", 0.0) or 0.0)
+    if not bool(merchant.get("opening_cash_provided", True)) and opening_cash <= 0:
+        opening_cash = 0.0
+    try:
+        forecast = forecaster.forecast_14_days_and_cliff(
+            history,
+            opening_cash_inr=opening_cash,
+            scheduled_invoices=scheduled,
+            demand_shock_pct=demand_shock_pct,
+            minimum_cash_buffer_inr=minimum_cash_buffer_inr,
+        )
+        plan = build_cashflow_plan(
+            merchant=merchant,
+            forecast=forecast,
+            cadence=cadence,
+            scenario_recovery_inr=scenario_recovery_inr,
+            scenario_recovery_day=scenario_recovery_day,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    plan["inputs"] = {
+        "source_mode": "USER_UPLOADED_SETTLEMENT_HISTORY" if merchant_id.startswith("CUSTOM_") else "SYNTHETIC_DEMO_MERCHANT",
+        "opening_cash_inr": opening_cash,
+        "opening_cash_provided": bool(merchant.get("opening_cash_provided", True)),
+        "minimum_cash_buffer_inr": minimum_cash_buffer_inr,
+        "demand_shock_pct": demand_shock_pct,
+        "scheduled_outflow_count": len(scheduled),
+        "stacked_invoice_count": len(queued_invoices),
+    }
+    return plan
+
+
+@app.get("/api/v1/galla/partner-readiness/{merchant_id}.pdf")
+def api_partner_readiness_pdf(
+    merchant_id: str,
+    minimum_cash_buffer_inr: float = Query(default=15000.0, ge=0, le=10000000),
+    demand_shock_pct: float = Query(default=0.0, ge=-80.0, le=100.0),
+    scenario_recovery_inr: float = Query(default=0.0, ge=0, le=100000000),
+    scenario_recovery_day: int = Query(default=1, ge=1, le=14),
+) -> StreamingResponse:
+    """Create a source-labelled readiness brief PDF; not a lender application or offer."""
+    from io import BytesIO
+    from .partner_packet import render_partner_readiness_pdf
+
+    try:
+        plan = api_cashflow_plan(
+            merchant_id, minimum_cash_buffer_inr, demand_shock_pct,
+            scenario_recovery_inr, scenario_recovery_day,
+        )
+        pdf_bytes = render_partner_readiness_pdf(plan)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail="Partner-readiness brief could not be generated.") from exc
+    filename = f"galla-readiness-{merchant_id.lower()}.pdf"
+    return StreamingResponse(
+        BytesIO(pdf_bytes), media_type="application/pdf",
+        headers={"Content-Disposition": f"attachment; filename={filename}", "Cache-Control": "no-store"},
+    )
+
+
+@app.get("/api/v1/galla/actions/{merchant_id}")
+def api_list_cashflow_actions(merchant_id: str, limit: int = Query(default=30, ge=1, le=100)) -> dict[str, Any]:
+    with _state_lock:
+        if merchant_id not in merchant_profiles:
+            raise HTTPException(status_code=404, detail=f"Merchant not found: {merchant_id}")
+    return {"merchant_id": merchant_id, "actions": runtime_store.list_cashflow_actions(merchant_id, limit=limit)}
+
+
+@app.post("/api/v1/galla/actions")
+def api_create_cashflow_action(req: CashflowActionCreateRequest) -> dict[str, Any]:
+    with _state_lock:
+        if req.merchant_id not in merchant_profiles:
+            raise HTTPException(status_code=404, detail=f"Merchant not found: {req.merchant_id}")
+    allowed_types = {"COLLECTION_FOLLOW_UP", "INVOICE_VERIFICATION", "PARTNER_REVIEW_PREPARATION"}
+    if req.action_type not in allowed_types:
+        raise HTTPException(status_code=422, detail=f"action_type must be one of {sorted(allowed_types)}")
+    try:
+        action = runtime_store.create_cashflow_action(
+            action_id=f"ACT-{uuid.uuid4().hex[:16].upper()}",
+            merchant_id=req.merchant_id, action_type=req.action_type,
+            title=req.title, description=req.description, payload=req.payload,
+            idempotency_key=req.idempotency_key,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    ledger.append("CASHFLOW_ACTION_CREATED", req.merchant_id, {"action_id": action["action_id"], "action_type": req.action_type})
+    return {"action": action, "external_message_sent": False, "funds_moved": False}
+
+
+@app.get("/api/v1/galla/actions/{merchant_id}/{action_id}/events")
+def api_cashflow_action_events(merchant_id: str, action_id: str) -> dict[str, Any]:
+    action = runtime_store.get_cashflow_action(action_id)
+    if not action or action["merchant_id"] != merchant_id:
+        raise HTTPException(status_code=404, detail="Action not found")
+    return {"action_id": action_id, "events": runtime_store.list_cashflow_action_events(action_id)}
+
+
+@app.post("/api/v1/galla/actions/{action_id}/transition")
+def api_transition_cashflow_action(action_id: str, req: CashflowActionTransitionRequest) -> dict[str, Any]:
+    action = runtime_store.get_cashflow_action(action_id)
+    if not action:
+        raise HTTPException(status_code=404, detail="Action not found")
+    transitions = {
+        "OPEN": {"IN_PROGRESS", "CANCELLED"},
+        "IN_PROGRESS": {"COMPLETED", "CANCELLED"},
+    }
+    new_status = req.to_status.strip().upper()
+    if new_status not in transitions.get(action["status"], set()):
+        raise HTTPException(status_code=409, detail=f"Invalid action transition {action['status']} -> {new_status}")
+    if new_status == "COMPLETED" and not req.note.strip():
+        raise HTTPException(status_code=422, detail="A completion note is required; task completion does not verify payment receipt.")
+    updated = runtime_store.transition_cashflow_action(
+        action_id=action_id, expected_version=req.expected_version,
+        expected_status=action["status"], new_status=new_status,
+        actor=req.actor, note=req.note,
+    )
+    if not updated:
+        raise HTTPException(status_code=409, detail="Action was updated by another request. Refresh and retry.")
+    ledger.append("CASHFLOW_ACTION_TRANSITIONED", action["merchant_id"], {
+        "action_id": action_id, "from_status": action["status"], "to_status": new_status,
+    })
+    return {"action": updated, "payment_verified": False, "external_message_sent": False, "funds_moved": False}
+
+
+# V9.0 HACKATHON FINAL ROUTES: SCENARIO SIMULATOR & READINESS EXPORT
+# ------------------------------------------------------------------
+class ScenarioSimulateRequest(BaseModel):
+    merchant_id: str = "M0000"
+    scenario_id: str = "NORMAL_CYCLE"
+    opening_cash_inr: float | None = None
+    mdr_policy_mode: str = "CURRENT_ZERO_MDR"
+    language: str = "hinglish"
+    alerts_sent_today: int = Field(default=0, ge=0, le=10)
+
+
+@app.get("/api/v1/v9/scenarios")
+def api_v9_list_scenarios() -> dict[str, Any]:
+    return {"version": "9.0.0", "scenarios": list_scenario_presets()}
+
+
+def _execute_v9_scenario(req: ScenarioSimulateRequest) -> dict[str, Any]:
+    with _state_lock:
+        if req.merchant_id not in merchant_profiles:
+            raise HTTPException(status_code=404, detail=f"Merchant not found: {req.merchant_id}")
+        prof = dict(merchant_profiles[req.merchant_id])
+        hist = merchant_histories[req.merchant_id]
+
+    fname = Path(str(prof.get("default_invoice", "01_metro_pharma_gst_invoice.pdf"))).name
+    fpath = FIXTURES_DIR / fname
+    if not fpath.is_file():
+        fpath = FIXTURES_DIR / "01_metro_pharma_gst_invoice.pdf"
+    pdf_bytes = fpath.read_bytes()
+
+    try:
+        return run_interactive_scenario(
+            scenario_id=req.scenario_id,
+            merchant_profile=prof,
+            history_df=hist,
+            forecaster=forecaster,
+            underwriter=underwriter,
+            autopilot=autopilot,
+            ledger=ledger,
+            dlg_tracker=dlg_tracker,
+            kfs_pdf_cache=kfs_pdf_cache,
+            forecaster_metrics=forecaster_metrics,
+            underwriter_metrics=underwriter_metrics,
+            dpdp_snapshot=dpdp_vault.snapshot(),
+            invoice_pdf_bytes=pdf_bytes,
+            opening_cash_inr=req.opening_cash_inr,
+            mdr_policy_mode=req.mdr_policy_mode,
+            language=req.language,
+            alerts_sent_today=req.alerts_sent_today,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/v1/v9/scenario/simulate")
+def api_v9_simulate_scenario(req: ScenarioSimulateRequest) -> dict[str, Any]:
+    """Deterministic 6-preset live demo simulator returning merchant view + Judge Inspector telemetry."""
+    return _execute_v9_scenario(req)
+
+
+@app.post("/api/v1/v9/readiness-export")
+def api_v9_readiness_export(req: ScenarioSimulateRequest) -> dict[str, Any]:
+    """Generate a one-click JSON & Markdown Risk & Readiness summary clearly labeled as synthetic/sandbox."""
+    sim = _execute_v9_scenario(req)
+    return build_readiness_summary_export(sim)
+
+
+
+# ------------------------------------------------------------------
+# ON-GROUND MERCHANT HYGIENE, SECTION 58 DIGITAL SHIELD & HOLD/LIEN ROUTES
+# ------------------------------------------------------------------
+class CommingledTxnItem(BaseModel):
+    txn_id: str = "TXN"
+    amount_inr: float = Field(ge=0)
+    channel: str = "UPI_QR"
+    description: str = ""
+    under_hold_or_lien: bool = False
+
+
+class HygieneAuditRequest(BaseModel):
+    merchant_id: str = "M0000"
+    business_type: str = "GOODS"
+    transactions: list[CommingledTxnItem] | None = Field(default=None, max_length=500)
+
+
+class Section58Request(BaseModel):
+    annual_digital_receipts_inr: float = Field(default=24500000.0, ge=0)
+    annual_cash_receipts_inr: float = Field(default=950000.0, ge=0)
+    annual_bearer_cheque_inr: float = Field(default=0.0, ge=0)
+    marginal_tax_rate_pct: float = Field(default=20.0, ge=0, le=35.0)
+
+
+class HoldLienPackRequest(BaseModel):
+    settled_bank_cash_inr: float = Field(default=55000.0, ge=0)
+    aggregator_review_hold_inr: float = Field(default=18000.0, ge=0)
+    cyber_cell_lien_inr: float = Field(default=12000.0, ge=0)
+    disputed_txn_utr: str = "UTR6351908841"
+    soundbox_audio_played: bool = False
+    switch_utr_confirmed: bool = True
+    hold_reason: str = "RUPAY_CC_TICKET_AND_LAYER4_CYBER_LIEN"
+
+
+@app.post("/api/v1/v9/ground-truth/hygiene-audit")
+def api_v9_hygiene_audit(req: HygieneAuditRequest) -> dict[str, Any]:
+    txs = [t.model_dump() for t in req.transactions] if req.transactions else sample_commingled_transactions(req.merchant_id)
+    return classify_commingled_upi_ledger(txs, business_type=req.business_type)
+
+
+@app.post("/api/v1/v9/ground-truth/section58-tracker")
+def api_v9_section58_tracker(req: Section58Request) -> dict[str, Any]:
+    return evaluate_section58_digital_shield(
+        annual_digital_receipts_inr=req.annual_digital_receipts_inr,
+        annual_cash_receipts_inr=req.annual_cash_receipts_inr,
+        annual_bearer_cheque_inr=req.annual_bearer_cheque_inr,
+        marginal_tax_rate_pct=req.marginal_tax_rate_pct,
+    )
+
+
+@app.post("/api/v1/v9/ground-truth/hold-lien-pack")
+def api_v9_hold_lien_pack(req: HoldLienPackRequest) -> dict[str, Any]:
+    return evaluate_hold_lien_and_audio_guard(**req.model_dump())
+
+
+# Unified Single-Origin Production SPA Mount (serves compiled frontend/dist when present)
+_FRONTEND_DIST = BACKEND_ROOT.parent / "frontend" / "dist"
+if (_FRONTEND_DIST / "assets").exists():
+    app.mount("/assets", StaticFiles(directory=str(_FRONTEND_DIST / "assets")), name="spa-assets")
+
+
+@app.get("/{full_path:path}", include_in_schema=False)
+def serve_spa_fallback(full_path: str) -> Response:
+    if full_path.startswith(("api/", "ws/", "docs", "openapi.json", "metrics")):
+        raise HTTPException(status_code=404, detail="Endpoint not found")
+    index_file = _FRONTEND_DIST / "index.html"
+    if index_file.exists():
+        return FileResponse(str(index_file))
+    return Response(
+        content=json.dumps({"service": "Paytm Galla Autopilot v9.0 API", "docs": "/docs", "health": "/api/v1/health"}),
+        media_type="application/json",
+    )

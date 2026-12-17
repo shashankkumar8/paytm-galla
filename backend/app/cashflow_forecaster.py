@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import io
 import math
+import hashlib
 from datetime import date, timedelta
 from typing import Any
 
@@ -147,28 +148,65 @@ def parse_uploaded_merchant_csv(
     shop_name: str,
     segment: str = "KIRANA_WHOLESALE",
     tenure_months: int = 12,
+    opening_cash_inr: float | None = None,
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
     """
     Ingest ANY real custom merchant settlement CSV (requires txn_date, settlement_inr).
     Automatically handles Cold-Start merchants (<28 days history) with conservative priors!
     """
-    df = pd.read_csv(io.BytesIO(csv_bytes))
+    if not isinstance(csv_bytes, (bytes, bytearray)) or not csv_bytes:
+        raise ValueError("CSV is empty.")
+    if len(csv_bytes) > 5 * 1024 * 1024:
+        raise ValueError("CSV exceeds the 5 MB prototype upload limit.")
+    try:
+        df = pd.read_csv(io.BytesIO(csv_bytes))
+    except Exception as exc:
+        raise ValueError("CSV could not be read. Export it as UTF-8 CSV and retry.") from exc
     required = {"txn_date", "settlement_inr"}
     if not required.issubset(set(df.columns)):
         raise ValueError(f"CSV must include columns {sorted(required)}. Found: {sorted(df.columns)}")
+    if len(df) > 3660:
+        raise ValueError("CSV contains more than 3,660 rows. Upload a maximum of ten years of daily data.")
 
     df = df.copy()
-    df["txn_date"] = pd.to_datetime(df["txn_date"]).dt.strftime("%Y-%m-%d")
-    df["settlement_inr"] = pd.to_numeric(df["settlement_inr"], errors="coerce").dropna()
-    df = df.dropna(subset=["settlement_inr"]).sort_values("txn_date").reset_index(drop=True)
-    if len(df) < 7:
-        raise ValueError("Merchant CSV must contain at least 7 daily settlement rows.")
+    parsed_dates = pd.to_datetime(df["txn_date"], errors="coerce")
+    parsed_amounts = pd.to_numeric(df["settlement_inr"], errors="coerce")
+    invalid_rows = int((parsed_dates.isna() | parsed_amounts.isna()).sum())
+    if invalid_rows:
+        raise ValueError(f"CSV has {invalid_rows} row(s) with invalid dates or settlement amounts. Correct them and upload again.")
+    if not np.isfinite(parsed_amounts.to_numpy(dtype=np.float64)).all():
+        raise ValueError("Settlement amounts must be finite numeric values.")
+    if bool((parsed_amounts < 0).any()):
+        raise ValueError("Negative settlement values are not accepted. Upload reversals/refunds in separate, typed event data.")
 
-    seg = segment if segment in SEGMENT_NAME_TO_IDX else "KIRANA_WHOLESALE"
+    df["txn_date"] = parsed_dates.dt.strftime("%Y-%m-%d")
+    df["settlement_inr"] = parsed_amounts.astype(float)
+    # Multiple rows on the same day are consolidated; daily gaps are not silently
+    # imputed as zero because a missing export day is not proof of zero sales.
+    aggregations: dict[str, str] = {"settlement_inr": "sum"}
+    for optional in ("p2m_share", "avg_ticket_inr", "refund_rate"):
+        if optional in df.columns:
+            aggregations[optional] = "last"
+    df = df.groupby("txn_date", as_index=False).agg(aggregations).sort_values("txn_date").reset_index(drop=True)
+    if len(df) < 7:
+        raise ValueError("Merchant CSV must contain at least 7 distinct daily settlement dates.")
+    first_date = date.fromisoformat(str(df["txn_date"].iloc[0]))
+    last_date = date.fromisoformat(str(df["txn_date"].iloc[-1]))
+    span_days = (last_date - first_date).days + 1
+    if span_days != len(df):
+        raise ValueError("Daily history has missing calendar dates. Fill missing dates from the source export; Galla will not assume a missing day means zero sales.")
+
+    if segment not in SEGMENT_NAME_TO_IDX:
+        raise ValueError(f"Unsupported merchant segment '{segment}'. Choose one of: {', '.join(SEGMENT_NAME_TO_IDX)}")
+    seg = segment
     seg_idx = SEGMENT_NAME_TO_IDX[seg]
     p2m_share = float(df["p2m_share"].iloc[-1]) if "p2m_share" in df.columns else 0.74
     avg_ticket = float(df["avg_ticket_inr"].iloc[-1]) if "avg_ticket_inr" in df.columns else 1250.0
     refund_rate = float(df["refund_rate"].iloc[-1]) if "refund_rate" in df.columns else 0.022
+    if not (0.0 <= p2m_share <= 1.0 and avg_ticket > 0.0 and 0.0 <= refund_rate <= 1.0):
+        raise ValueError("Optional p2m_share, avg_ticket_inr or refund_rate values are outside their valid ranges.")
+    if opening_cash_inr is not None and (not math.isfinite(float(opening_cash_inr)) or float(opening_cash_inr) < 0):
+        raise ValueError("opening_cash_inr must be a finite non-negative balance entered by the merchant.")
 
     df["p2m_share"] = p2m_share
     df["avg_ticket_inr"] = avg_ticket
@@ -176,7 +214,7 @@ def parse_uploaded_merchant_csv(
     df["seg_idx"] = float(seg_idx)
 
     sales = df["settlement_inr"].to_numpy(dtype=np.float64)
-    n_days = len(sales)
+    n_days = span_days
     cold_start = n_days < 28
 
     window = sales[-60:] if n_days >= 60 else sales
@@ -197,8 +235,8 @@ def parse_uploaded_merchant_csv(
     active_ratio = min(0.99, max(0.55, float(np.sum(sales > 200.0)) / span_days))
 
     meta = {
-        "merchant_id": f"CUSTOM_{abs(hash(shop_name + str(n_days))) % 9000 + 1000}",
-        "shop_name": shop_name.strip() or "Custom Uploaded Store",
+        "merchant_id": "CUSTOM_" + hashlib.sha256((shop_name.strip().casefold() + "|" + df.to_csv(index=False)).encode("utf-8")).hexdigest()[:12].upper(),
+        "shop_name": shop_name.strip()[:100] or "Custom Uploaded Store",
         "city": "Live Uploaded CSV",
         "segment": seg,
         "seg_idx": seg_idx,
@@ -214,7 +252,9 @@ def parse_uploaded_merchant_csv(
         "trend_30v60": round(trend, 4),
         "history_days": n_days,
         "cold_start_mode": cold_start,
-        "opening_cash": round(mean_60 * 2.2, -2),
+        "opening_cash": round(float(opening_cash_inr or 0.0), 2),
+        "opening_cash_provided": opening_cash_inr is not None,
+        "opening_cash_note": "Merchant-entered opening cash; verify it against the current bank/settlement balance before taking action." if opening_cash_inr is not None else "Opening cash was not present in the settlement CSV. Enter a verified available balance before using safe-to-spend guidance.",
     }
     return df, meta
 
@@ -289,8 +329,21 @@ class TemporalConformalCashflowForecaster:
         opening_cash_inr: float,
         scheduled_invoices: list[dict[str, Any]],
         demand_shock_pct: float = 0.0,
+        minimum_cash_buffer_inr: float = 0.0,
     ) -> dict[str, Any]:
-        """Supports single or multi-invoice stacking + automatic cold-start conservatism."""
+        """Supports single or multi-invoice stacking + cold-start conservatism.
+
+        The minimum cash buffer is a merchant-configured planning input, not a
+        regulatory threshold or lender affordability determination.
+        """
+        if not math.isfinite(float(opening_cash_inr)) or float(opening_cash_inr) < 0:
+            raise ValueError("opening_cash_inr must be a finite non-negative value")
+        if not math.isfinite(float(minimum_cash_buffer_inr)) or float(minimum_cash_buffer_inr) < 0:
+            raise ValueError("minimum_cash_buffer_inr must be a finite non-negative value")
+        if not math.isfinite(float(demand_shock_pct)) or not (-80.0 <= float(demand_shock_pct) <= 100.0):
+            raise ValueError("demand_shock_pct must be between -80 and 100")
+        if history_df.empty or "txn_date" not in history_df or "settlement_inr" not in history_df:
+            raise ValueError("history_df must contain non-empty txn_date and settlement_inr columns")
         df = history_df.sort_values("txn_date").reset_index(drop=True)
         hist = df["settlement_inr"].to_numpy(dtype=np.float64).tolist()
         cold_start = len(hist) < 28
@@ -304,7 +357,14 @@ class TemporalConformalCashflowForecaster:
         for inv in scheduled_invoices:
             due = inv.get("due_date")
             if due:
-                inv_by_day[due] = inv_by_day.get(due, 0.0) + float(inv.get("amount_inr", 0.0))
+                amount = float(inv.get("amount_inr", 0.0))
+                if not math.isfinite(amount) or amount < 0:
+                    raise ValueError("scheduled invoice amounts must be finite and non-negative")
+                try:
+                    date.fromisoformat(str(due))
+                except ValueError as exc:
+                    raise ValueError(f"Invalid scheduled invoice due_date: {due}") from exc
+                inv_by_day[str(due)] = inv_by_day.get(str(due), 0.0) + amount
 
         # Cold-start merchants get an additional 10% conservative P10 haircut until 28 days accumulate
         cold_haircut = 0.90 if cold_start else 1.00
@@ -313,8 +373,10 @@ class TemporalConformalCashflowForecaster:
         forecast_days: list[dict[str, Any]] = []
         cum_p10_balance = float(opening_cash_inr)
         cum_p50_balance = float(opening_cash_inr)
-        max_shortfall_inr = 0.0
-        cliff_date: str | None = None
+        initial_shortfall = max(0.0, float(minimum_cash_buffer_inr) - float(opening_cash_inr))
+        max_shortfall_inr = initial_shortfall
+        cliff_date: str | None = "TODAY" if initial_shortfall > 0.0 else None
+        minimum_p10_balance_inr = float(opening_cash_inr)
 
         for step in range(1, 15):
             fdate = last_date + timedelta(days=step)
@@ -343,11 +405,13 @@ class TemporalConformalCashflowForecaster:
             due_outflow = inv_by_day.get(f_iso, 0.0)
             cum_p10_balance = cum_p10_balance + p10 - due_outflow
             cum_p50_balance = cum_p50_balance + p50 - due_outflow
+            # P90 is displayed as an upside planning path only; it is never spendable cash.
+            cum_p90_balance = (cum_p90_balance if step > 1 else float(opening_cash_inr)) + p90 - due_outflow
+            minimum_p10_balance_inr = min(minimum_p10_balance_inr, cum_p10_balance)
 
-            if cum_p10_balance < 0.0:
-                shortfall = abs(cum_p10_balance)
-                if shortfall > max_shortfall_inr:
-                    max_shortfall_inr = shortfall
+            shortfall = max(0.0, float(minimum_cash_buffer_inr) - cum_p10_balance)
+            if shortfall > 0.0:
+                max_shortfall_inr = max(max_shortfall_inr, shortfall)
                 if cliff_date is None:
                     cliff_date = f_iso
 
@@ -361,13 +425,16 @@ class TemporalConformalCashflowForecaster:
                 "payable_due_inr": round(due_outflow, 2),
                 "projected_p10_balance_inr": round(cum_p10_balance, 2),
                 "projected_p50_balance_inr": round(cum_p50_balance, 2),
+                "projected_p90_balance_inr": round(cum_p90_balance, 2),
             })
 
         min_7d_balance = min(d["projected_p10_balance_inr"] for d in forecast_days[:7])
-        safe_to_spend_today = round(max(0.0, min(opening_cash_inr, min_7d_balance)), 2)
+        safe_to_spend_today = round(max(0.0, min(opening_cash_inr, min_7d_balance) - float(minimum_cash_buffer_inr)), 2)
 
         return {
             "opening_cash_inr": round(opening_cash_inr, 2),
+            "minimum_cash_buffer_inr": round(float(minimum_cash_buffer_inr), 2),
+            "minimum_p10_balance_inr": round(minimum_p10_balance_inr, 2),
             "demand_shock_pct": demand_shock_pct,
             "cold_start_conservatism_applied": cold_start,
             "stacked_invoice_count": len(scheduled_invoices),

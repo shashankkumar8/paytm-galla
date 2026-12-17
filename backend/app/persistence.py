@@ -68,6 +68,50 @@ whatsapp_consents = Table(
     Column("updated_at", BigInteger, nullable=False),
 )
 
+cashflow_actions = Table(
+    "galla_cashflow_actions", metadata,
+    Column("action_id", String(48), primary_key=True),
+    Column("merchant_id", String(100), nullable=False, index=True),
+    Column("action_type", String(48), nullable=False),
+    Column("title", String(180), nullable=False),
+    Column("description", Text, nullable=False),
+    Column("status", String(24), nullable=False),
+    Column("payload_json", Text, nullable=False),
+    Column("idempotency_key", String(180), nullable=False, unique=True),
+    Column("request_hash", String(64), nullable=False),
+    Column("version", Integer, nullable=False, default=1),
+    Column("created_at", BigInteger, nullable=False),
+    Column("updated_at", BigInteger, nullable=False),
+)
+
+merchant_receivables = Table(
+    "galla_merchant_receivables", metadata,
+    Column("record_id", String(64), primary_key=True),
+    Column("merchant_id", String(100), nullable=False, index=True),
+    Column("buyer_name", String(160), nullable=False),
+    Column("invoice_no", String(100), nullable=False),
+    Column("invoice_date", String(10), nullable=True),
+    Column("due_date", String(10), nullable=False),
+    Column("amount_inr", String(32), nullable=False),
+    Column("paid_amount_inr", String(32), nullable=False),
+    Column("outstanding_inr", String(32), nullable=False),
+    Column("status", String(24), nullable=False),
+    Column("is_overdue", Integer, nullable=False),
+    Column("source_file_sha256", String(64), nullable=False),
+    Column("imported_at", BigInteger, nullable=False),
+)
+
+cashflow_action_events = Table(
+    "galla_cashflow_action_events", metadata,
+    Column("event_id", String(48), primary_key=True),
+    Column("action_id", String(48), nullable=False, index=True),
+    Column("from_status", String(24), nullable=True),
+    Column("to_status", String(24), nullable=False),
+    Column("actor", String(48), nullable=False),
+    Column("note", Text, nullable=False),
+    Column("created_at", BigInteger, nullable=False),
+)
+
 
 class RuntimeStore:
     """Database-backed idempotency, transactional outbox, webhook inbox and KFS artifact store."""
@@ -249,9 +293,157 @@ class RuntimeStore:
             ), {"id": loan_id}).first()
         return base64.b64decode(row[0]) if row else None
 
+    def replace_merchant_receivables(
+        self, merchant_id: str, records: list[dict[str, Any]], source_file_sha256: str,
+    ) -> dict[str, Any]:
+        """Atomically replace a merchant's imported ledger snapshot."""
+        now = int(time.time())
+        with self.engine.begin() as conn:
+            conn.execute(text("DELETE FROM galla_merchant_receivables WHERE merchant_id=:merchant"), {"merchant": merchant_id})
+            for record in records:
+                record_id = hashlib.sha256(
+                    f"{merchant_id}|{record['buyer_name'].casefold()}|{record['invoice_no'].casefold()}".encode("utf-8")
+                ).hexdigest()
+                conn.execute(merchant_receivables.insert().values(
+                    record_id=record_id, merchant_id=merchant_id,
+                    buyer_name=record["buyer_name"], invoice_no=record["invoice_no"],
+                    invoice_date=record.get("invoice_date"), due_date=record["due_date"],
+                    amount_inr=str(record["amount_inr"]), paid_amount_inr=str(record["paid_amount_inr"]),
+                    outstanding_inr=str(record["outstanding_inr"]), status=record["status"],
+                    is_overdue=1 if record["is_overdue"] else 0,
+                    source_file_sha256=source_file_sha256, imported_at=now,
+                ))
+        return {"merchant_id": merchant_id, "records_saved": len(records), "imported_at": now}
+
+    def list_merchant_receivables(self, merchant_id: str) -> list[dict[str, Any]]:
+        with self.engine.connect() as conn:
+            rows = conn.execute(text(
+                "SELECT buyer_name, invoice_no, invoice_date, due_date, amount_inr, paid_amount_inr, "
+                "outstanding_inr, status, is_overdue, source_file_sha256, imported_at "
+                "FROM galla_merchant_receivables WHERE merchant_id=:merchant "
+                "ORDER BY due_date ASC, buyer_name ASC"
+            ), {"merchant": merchant_id}).mappings().all()
+        return [{
+            **dict(row), "amount_inr": float(row["amount_inr"]),
+            "paid_amount_inr": float(row["paid_amount_inr"]),
+            "outstanding_inr": float(row["outstanding_inr"]),
+            "is_overdue": bool(row["is_overdue"]),
+            "source": "MERCHANT_UPLOADED_RECEIVABLE_LEDGER",
+            "verification_status": "MERCHANT_PROVIDED_UNVERIFIED",
+        } for row in rows]
+
+    def create_cashflow_action(
+        self,
+        *,
+        action_id: str,
+        merchant_id: str,
+        action_type: str,
+        title: str,
+        description: str,
+        payload: dict[str, Any],
+        idempotency_key: str,
+    ) -> dict[str, Any]:
+        """Persist an operational task. Idempotency collisions with different payloads fail closed."""
+        now = int(time.time())
+        payload_json = json.dumps(payload, separators=(",", ":"), sort_keys=True, default=str)
+        request_material = json.dumps({
+            "merchant_id": merchant_id, "action_type": action_type, "title": title,
+            "description": description, "payload": payload,
+        }, separators=(",", ":"), sort_keys=True, default=str)
+        request_hash = hashlib.sha256(request_material.encode("utf-8")).hexdigest()
+        with self.engine.begin() as conn:
+            existing = conn.execute(text(
+                "SELECT * FROM galla_cashflow_actions WHERE idempotency_key=:key"
+            ), {"key": idempotency_key}).mappings().first()
+            if existing:
+                if existing["request_hash"] != request_hash:
+                    raise ValueError("Idempotency key was already used for a different action payload.")
+                return self._cashflow_action_row(dict(existing), replayed=True)
+            conn.execute(cashflow_actions.insert().values(
+                action_id=action_id, merchant_id=merchant_id, action_type=action_type,
+                title=title, description=description, status="OPEN", payload_json=payload_json,
+                idempotency_key=idempotency_key, request_hash=request_hash,
+                version=1, created_at=now, updated_at=now,
+            ))
+            conn.execute(cashflow_action_events.insert().values(
+                event_id=f"EVT-{uuid.uuid4().hex.upper()}", action_id=action_id,
+                from_status=None, to_status="OPEN", actor="SYSTEM",
+                note="Action created; no external message or payment was sent.", created_at=now,
+            ))
+            row = conn.execute(text(
+                "SELECT * FROM galla_cashflow_actions WHERE action_id=:id"
+            ), {"id": action_id}).mappings().one()
+        return self._cashflow_action_row(dict(row), replayed=False)
+
+    @staticmethod
+    def _cashflow_action_row(row: dict[str, Any], *, replayed: bool = False) -> dict[str, Any]:
+        row["payload"] = json.loads(row.pop("payload_json", "{}"))
+        row["replayed"] = replayed
+        row.pop("request_hash", None)
+        row.pop("idempotency_key", None)
+        return row
+
+    def get_cashflow_action(self, action_id: str) -> dict[str, Any] | None:
+        with self.engine.connect() as conn:
+            row = conn.execute(text(
+                "SELECT * FROM galla_cashflow_actions WHERE action_id=:id"
+            ), {"id": action_id}).mappings().first()
+        return self._cashflow_action_row(dict(row)) if row else None
+
+    def list_cashflow_actions(self, merchant_id: str, limit: int = 50) -> list[dict[str, Any]]:
+        with self.engine.connect() as conn:
+            rows = conn.execute(text(
+                "SELECT * FROM galla_cashflow_actions WHERE merchant_id=:merchant "
+                "ORDER BY created_at DESC LIMIT :limit"
+            ), {"merchant": merchant_id, "limit": max(1, min(100, int(limit)))}).mappings().all()
+        return [self._cashflow_action_row(dict(row)) for row in rows]
+
+    def list_cashflow_action_events(self, action_id: str) -> list[dict[str, Any]]:
+        with self.engine.connect() as conn:
+            rows = conn.execute(text(
+                "SELECT event_id, action_id, from_status, to_status, actor, note, created_at "
+                "FROM galla_cashflow_action_events WHERE action_id=:id ORDER BY created_at, event_id"
+            ), {"id": action_id}).mappings().all()
+        return [dict(row) for row in rows]
+
+    def transition_cashflow_action(
+        self,
+        *,
+        action_id: str,
+        expected_version: int,
+        expected_status: str,
+        new_status: str,
+        actor: str,
+        note: str,
+    ) -> dict[str, Any] | None:
+        """Compare-and-set task transition and append its event in one transaction."""
+        now = int(time.time())
+        with self.engine.begin() as conn:
+            result = conn.execute(text(
+                "UPDATE galla_cashflow_actions SET status=:new_status, version=version+1, updated_at=:now "
+                "WHERE action_id=:id AND status=:expected_status AND version=:expected_version"
+            ), {
+                "new_status": new_status, "now": now, "id": action_id,
+                "expected_status": expected_status, "expected_version": expected_version,
+            })
+            if result.rowcount != 1:
+                return None
+            conn.execute(cashflow_action_events.insert().values(
+                event_id=f"EVT-{uuid.uuid4().hex.upper()}", action_id=action_id,
+                from_status=expected_status, to_status=new_status, actor=actor[:48],
+                note=note[:1000], created_at=now,
+            ))
+            row = conn.execute(text(
+                "SELECT * FROM galla_cashflow_actions WHERE action_id=:id"
+            ), {"id": action_id}).mappings().one()
+        return self._cashflow_action_row(dict(row))
+
     def reset_demo_state(self) -> None:
         with self.engine.begin() as conn:
-            for table_name in ("galla_idempotency_records", "galla_outbox_messages", "galla_inbox_receipts", "galla_loan_artifacts"):
+            for table_name in (
+                "galla_idempotency_records", "galla_outbox_messages", "galla_inbox_receipts",
+                "galla_loan_artifacts", "galla_cashflow_action_events", "galla_cashflow_actions", "galla_merchant_receivables",
+            ):
                 conn.execute(text(f"DELETE FROM {table_name}"))
 
     def record_whatsapp_consent(

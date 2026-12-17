@@ -306,3 +306,272 @@ export async function runAutopilotCycle(merchantId: string) {
   if (!res.ok) throw new Error(await res.text());
   return res.json();
 }
+
+export async function checkDlgFacility(facilityType: string, requestedDlgPct: number) {
+  const res = await fetch(`${API_BASE}/api/v1/v7/dlg-facility-check`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ facility_type: facilityType, requested_dlg_cover_pct: requestedDlgPct, tenor_days: 14 }),
+  });
+  if (!res.ok) throw new Error(await res.text());
+  return res.json();
+}
+
+export async function runFourTruthDemo() {
+  const res = await fetch(`${API_BASE}/api/v1/v7/four-truth-reconcile`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      settled_opening_bank_cash_inr: 55000,
+      events: [
+        { txn_ref: "TXN-01", amount_inr: 12000, payment_status: "SUCCESS", soundbox_ack_received: false, settlement_status: "SETTLED_UTR", utr: "UTR6351901122" },
+        { txn_ref: "TXN-02", amount_inr: 8500, payment_status: "SUCCESS", soundbox_ack_received: true, settlement_status: "BATCH_PENDING", utr: "" },
+        { txn_ref: "TXN-03", amount_inr: 4200, payment_status: "FAILED", soundbox_ack_received: true, settlement_status: "NOT_SETTLED", utr: "" },
+      ],
+    }),
+  });
+  if (!res.ok) throw new Error(await res.text());
+  return res.json();
+}
+
+export async function runAntiCollusionTest(observedPastPayouts: number, invoiceAmt: number) {
+  const res = await fetch(`${API_BASE}/api/v1/v7/anti-collusion-check`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      supplier_gstin: "07AABCM4821K1ZH",
+      invoice_no: "MPD-2026-9901",
+      invoice_amount_inr: invoiceAmt,
+      observed_past_payouts: observedPastPayouts,
+      days_since_first_seen: observedPastPayouts >= 2 ? 56 : 2,
+      historical_avg_invoice_inr: 160000,
+    }),
+  });
+  if (!res.ok) throw new Error(await res.text());
+  return res.json();
+}
+
+export async function evalVersionedMdr(ticketInr: number, policyMode: string) {
+  const res = await fetch(`${API_BASE}/api/v1/v7/mdr-policy-eval`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ticket_inr: ticketInr, policy_mode: policyMode, is_p2pm_exempt: false, mcc: "5411" }),
+  });
+  if (!res.ok) throw new Error(await res.text());
+  return res.json();
+}
+
+export async function fetchMunimBrief(merchantId: string) {
+  const res = await fetch(`${API_BASE}/api/v1/v7/munim-brief/${encodeURIComponent(merchantId)}`);
+  if (!res.ok) throw new Error(await res.text());
+  return res.json();
+}
+
+export async function runUnifiedPipeline(payload: {
+  merchant_id: string;
+  opening_cash_inr?: number;
+  use_merchant_fixture_pdf?: boolean;
+  whatsapp_message_text?: string;
+  facility_type?: string;
+  requested_dlg_cover_pct?: number;
+  mdr_policy_mode?: string;
+  language?: string;
+}) {
+  const res = await fetch(`${API_BASE}/api/v1/galla/pipeline/run`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error(await res.text());
+  return res.json();
+}
+
+export async function fetchSoundboxPreview(merchantId: string, language = "hinglish") {
+  const res = await fetch(`${API_BASE}/api/v1/v8/soundbox-preview/${encodeURIComponent(merchantId)}?language=${encodeURIComponent(language)}`);
+  if (!res.ok) throw new Error(await res.text());
+  return res.json();
+}
+
+export async function fetchPaytmImpactSim(payload: {
+  addressable_stores: number;
+  adoption_pct: number;
+  avg_monthly_invoice_draw_inr: number;
+  partner_dist_take_rate_pct: number;
+  dlg_loss_reduction_bps: number;
+}) {
+  const res = await fetch(`${API_BASE}/api/v1/v8/paytm-impact-sim`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error(await res.text());
+  return res.json();
+}
+
+export async function fetchV9Scenarios() {
+  const res = await fetch(`${API_BASE}/api/v1/v9/scenarios`);
+  if (!res.ok) throw new Error(await res.text());
+  return res.json();
+}
+
+export async function simulateV9Scenario(payload: {
+  merchant_id: string;
+  scenario_id: string;
+  opening_cash_inr?: number;
+  mdr_policy_mode?: string;
+  language?: string;
+  alerts_sent_today?: number;
+}) {
+  const res = await fetch(`${API_BASE}/api/v1/v9/scenario/simulate`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error(await res.text());
+  return res.json();
+}
+
+export async function exportV9ReadinessSummary(payload: {
+  merchant_id: string;
+  scenario_id: string;
+  opening_cash_inr?: number;
+  mdr_policy_mode?: string;
+  language?: string;
+  alerts_sent_today?: number;
+}) {
+  const res = await fetch(`${API_BASE}/api/v1/v9/readiness-export`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error(await res.text());
+  return res.json();
+}
+
+export async function uploadReceivableLedger(merchantId: string, file: File) {
+  const body = new FormData();
+  body.append("file", file);
+  const res = await fetch(`${API_BASE}/api/v1/galla/receivables/${encodeURIComponent(merchantId)}/upload`, { method: "POST", body });
+  if (!res.ok) throw new Error(await res.text());
+  return res.json();
+}
+
+export async function fetchReceivableLedger(merchantId: string) {
+  const res = await fetch(`${API_BASE}/api/v1/galla/receivables/${encodeURIComponent(merchantId)}`);
+  if (!res.ok) throw new Error(await res.text());
+  return res.json();
+}
+
+export async function fetchCashflowPlan(params: {
+  merchantId: string;
+  minimumCashBufferInr: number;
+  demandShockPct?: number;
+  scenarioRecoveryInr?: number;
+  scenarioRecoveryDay?: number;
+}) {
+  const query = new URLSearchParams({
+    minimum_cash_buffer_inr: String(params.minimumCashBufferInr),
+    demand_shock_pct: String(params.demandShockPct ?? 0),
+    scenario_recovery_inr: String(params.scenarioRecoveryInr ?? 0),
+    scenario_recovery_day: String(params.scenarioRecoveryDay ?? 1),
+  });
+  const res = await fetch(`${API_BASE}/api/v1/galla/cashflow-plan/${encodeURIComponent(params.merchantId)}?${query}`);
+  if (!res.ok) throw new Error(await res.text());
+  return res.json();
+}
+
+export async function fetchCashflowActions(merchantId: string) {
+  const res = await fetch(`${API_BASE}/api/v1/galla/actions/${encodeURIComponent(merchantId)}`);
+  if (!res.ok) throw new Error(await res.text());
+  return res.json();
+}
+
+export async function createCashflowAction(payload: {
+  merchant_id: string;
+  action_type: string;
+  title: string;
+  description: string;
+  payload: Record<string, unknown>;
+  idempotency_key: string;
+}) {
+  const res = await fetch(`${API_BASE}/api/v1/galla/actions`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error(await res.text());
+  return res.json();
+}
+
+export async function transitionCashflowAction(actionId: string, payload: {
+  expected_version: number;
+  to_status: string;
+  actor?: string;
+  note?: string;
+}) {
+  const res = await fetch(`${API_BASE}/api/v1/galla/actions/${encodeURIComponent(actionId)}/transition`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error(await res.text());
+  return res.json();
+}
+
+export async function downloadPartnerReadinessPdf(params: {
+  merchantId: string;
+  minimumCashBufferInr: number;
+  demandShockPct: number;
+  scenarioRecoveryInr: number;
+  scenarioRecoveryDay: number;
+}): Promise<Blob> {
+  const q = new URLSearchParams({
+    minimum_cash_buffer_inr: String(params.minimumCashBufferInr),
+    demand_shock_pct: String(params.demandShockPct),
+    scenario_recovery_inr: String(params.scenarioRecoveryInr),
+    scenario_recovery_day: String(params.scenarioRecoveryDay),
+  });
+  const res = await fetch(`${API_BASE}/api/v1/galla/partner-readiness/${encodeURIComponent(params.merchantId)}.pdf?${q.toString()}`);
+  if (!res.ok) throw new Error(await res.text());
+  return res.blob();
+}
+
+export async function fetchHygieneAudit(merchantId: string, businessType = "GOODS") {
+  const res = await fetch(`${API_BASE}/api/v1/v9/ground-truth/hygiene-audit`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ merchant_id: merchantId, business_type: businessType }),
+  });
+  if (!res.ok) throw new Error(await res.text());
+  return res.json();
+}
+
+export async function fetchSection58Tracker(payload: {
+  annual_digital_receipts_inr: number;
+  annual_cash_receipts_inr: number;
+  annual_bearer_cheque_inr?: number;
+}) {
+  const res = await fetch(`${API_BASE}/api/v1/v9/ground-truth/section58-tracker`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error(await res.text());
+  return res.json();
+}
+
+export async function fetchHoldLienPack(payload: {
+  settled_bank_cash_inr: number;
+  aggregator_review_hold_inr: number;
+  cyber_cell_lien_inr: number;
+  soundbox_audio_played: boolean;
+  switch_utr_confirmed: boolean;
+}) {
+  const res = await fetch(`${API_BASE}/api/v1/v9/ground-truth/hold-lien-pack`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error(await res.text());
+  return res.json();
+}

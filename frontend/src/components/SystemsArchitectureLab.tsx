@@ -222,9 +222,9 @@ export const SystemsArchitectureLab: React.FC<Props> = ({ merchantId }) => {
         </div>
       </div>
 
-      {/* Row 3: Meta Graph API v26.0 Template Adapter + QStash Signed JWT + Leader Cron */}
+      {/* Row 3: Meta Graph API v27.0 Template Adapter + QStash Signed JWT + Leader Cron */}
       <div className="rounded-2xl bg-white border border-slate-200 p-5 space-y-3">
-        <p className="text-xs font-extrabold uppercase text-[#0284C7]">Meta WhatsApp Cloud API v26.0 · Upstash QStash Signed JWT · Leader-Elected Cron Jobs</p>
+        <p className="text-xs font-extrabold uppercase text-[#0284C7]">Meta WhatsApp Cloud API v27.0 · Upstash QStash Signed JWT · Leader-Elected Cron Jobs</p>
         <div className="flex flex-wrap gap-2.5">
           <button type="button" onClick={async () => setWaRes(await previewMetaWaTemplate())} className="px-3.5 py-2 rounded-xl bg-[#002970] text-white text-xs font-bold">
             Preview WhatsApp Utility Template (No Send)

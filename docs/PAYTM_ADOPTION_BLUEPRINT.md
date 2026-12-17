@@ -67,7 +67,8 @@ Measure outcomes rather than promise unvalidated percentages:
 - Offer comprehension, comparison completion and merchant opt-in/opt-out.
 - Total borrowing cost and repayment stress versus a comparable cohort.
 - Payment success, reversal, timeout, duplicate and reconciliation-exception rates.
-- 30/60/90 DPD, fraud loss, complaints and grievance resolution.
+- **Day-45 Pilot Gate (Observable In-Pilot):** `>= 18%` recovery/discount conversion AND `7+ DPD Early Payment Default (EPD) < 2.0%` (auto-rollback if `EPD > 2.5%`).
+- **Day-120 Vintage Scale Gate:** `90+ DPD Expected Loss < 3.5%` (auto-rollback if `> 4.2%`, 80 bps buffer below RBI's 5.0% closed-end DLG cap), alongside fraud loss, complaints and grievance resolution.
 - API latency, availability, queue lag, DLQ volume, recovery time and data freshness.
 
 Thresholds should be set jointly after the shadow phase and reviewed by Paytm and the RE. This repository does not establish those thresholds.

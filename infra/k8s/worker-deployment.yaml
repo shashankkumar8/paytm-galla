@@ -16,7 +16,7 @@ spec:
     spec:
       containers:
         - name: outbox-worker
-          image: ghcr.io/shashankkumar8/paytm-galla-api:6.1.0
+          image: ghcr.io/shashankkumar8/paytm-galla-api:9.0.0
           command: ["python", "-m", "app.worker"]
           envFrom:
             - configMapRef:

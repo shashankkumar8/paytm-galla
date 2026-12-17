@@ -9,6 +9,8 @@ interface ForecastDay {
   payable_due_inr: number;
   projected_p10_balance_inr: number;
   projected_p50_balance_inr: number;
+  scenario_p10_balance_inr?: number;
+  scenario_p50_balance_inr?: number;
 }
 
 interface Props {
@@ -26,19 +28,25 @@ export const CashflowFanChart: React.FC<Props> = ({ days, cliffDate, stackedCoun
   const padT = 22;
   const padB = 34;
 
-  const vals = days.flatMap((d) => [d.projected_p10_balance_inr, d.projected_p50_balance_inr, 0]);
-  const minV = Math.min(...vals) * 1.15;
-  const maxV = Math.max(...vals, 25000) * 1.1;
+  const isScenario = days.some((d) => typeof d.scenario_p10_balance_inr === "number");
+  const p10Value = (d: ForecastDay) => isScenario ? (d.scenario_p10_balance_inr ?? d.projected_p10_balance_inr) : d.projected_p10_balance_inr;
+  const p50Value = (d: ForecastDay) => isScenario ? (d.scenario_p50_balance_inr ?? d.projected_p50_balance_inr) : d.projected_p50_balance_inr;
+  const vals = days.flatMap((d) => [p10Value(d), p50Value(d), 0]);
+  const rawMin = Math.min(...vals);
+  const rawMax = Math.max(...vals, 25000);
+  const rawSpan = Math.max(rawMax - rawMin, 1);
+  const minV = rawMin - rawSpan * 0.08;
+  const maxV = rawMax + rawSpan * 0.08;
   const span = Math.max(maxV - minV, 1);
 
   const xAt = (i: number) => padL + (i / Math.max(days.length - 1, 1)) * (W - padL - padR);
   const yAt = (v: number) => padT + ((maxV - v) / span) * (H - padT - padB);
 
-  const p50Points = days.map((d, i) => `${xAt(i).toFixed(1)},${yAt(d.projected_p50_balance_inr).toFixed(1)}`).join(" ");
-  const p10Points = days.map((d, i) => `${xAt(i).toFixed(1)},${yAt(d.projected_p10_balance_inr).toFixed(1)}`).join(" ");
+  const p50Points = days.map((d, i) => `${xAt(i).toFixed(1)},${yAt(p50Value(d)).toFixed(1)}`).join(" ");
+  const p10Points = days.map((d, i) => `${xAt(i).toFixed(1)},${yAt(p10Value(d)).toFixed(1)}`).join(" ");
   const bandPolygon = [
-    ...days.map((d, i) => `${xAt(i).toFixed(1)},${yAt(d.projected_p50_balance_inr).toFixed(1)}`),
-    ...days.slice().reverse().map((d, ri) => `${xAt(days.length - 1 - ri).toFixed(1)},${yAt(d.projected_p10_balance_inr).toFixed(1)}`),
+    ...days.map((d, i) => `${xAt(i).toFixed(1)},${yAt(p50Value(d)).toFixed(1)}`),
+    ...days.slice().reverse().map((d, ri) => `${xAt(days.length - 1 - ri).toFixed(1)},${yAt(p10Value(d)).toFixed(1)}`),
   ].join(" ");
 
   const zeroY = yAt(0);
@@ -49,18 +57,18 @@ export const CashflowFanChart: React.FC<Props> = ({ days, cliffDate, stackedCoun
       <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
         <div>
           <p className="text-xs font-bold uppercase tracking-wider text-[#002970]">
-            14-day cashflow trajectory ({stackedCount} scheduled invoice{stackedCount > 1 ? "s" : ""})
+            {isScenario ? "Recovery scenario cashflow" : "14-day cashflow trajectory"} ({stackedCount} scheduled obligation{stackedCount > 1 ? "s" : ""})
           </p>
           <p className="text-[11px] text-slate-500">
-            Illustrative forecast ranges using P10 conservative inflow and P50 median inflow from the demo model.
+            {isScenario ? "Hypothetical recovery is layered over the unchanged baseline; it is not a confirmed receipt." : "P10 cautious and P50 median model paths. These are planning estimates, not bank balances."}
           </p>
         </div>
         <div className="flex items-center gap-3 text-[11px] font-semibold">
           <span className="inline-flex items-center gap-1 text-[#002970]">
-            <span className="w-2.5 h-2.5 rounded-full bg-[#002970]" /> P50 Median
+            <span className="w-2.5 h-2.5 rounded-full bg-[#002970]" /> {isScenario ? "P50 Scenario" : "P50 Median"}
           </span>
           <span className="inline-flex items-center gap-1 text-[#D92D20]">
-            <span className="w-2.5 h-2.5 rounded-full bg-[#D92D20]" /> P10 Conservative Floor
+            <span className="w-2.5 h-2.5 rounded-full bg-[#D92D20]" /> {isScenario ? "P10 Scenario" : "P10 Conservative Floor"}
           </span>
         </div>
       </div>

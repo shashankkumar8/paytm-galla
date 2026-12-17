@@ -1,26 +1,25 @@
-# Release verification - v6.1.0 merchant experience package
+# Release Verification - Paytm Galla Autopilot v9.0.0 (Paytm Hackathon Final)
 
-## Checks completed in the packaging environment
+## Verified Metrics Snapshot (`backend/models/calibration_report.json`)
 
-| Check | Result | Scope |
-|---|---|---|
-| Python compile check | PASS | `python -m compileall -q app tests` |
-| Backend automated suite | PASS - 58 tests | `python -m pytest -q` from `backend/` |
-| Main merchant journey API smoke | PASS - 10/10 | Health v6.1, merchant list, cadence, collect-before-credit, autopilot three-case cycle, settlement simulation, fixture retrieval, invoice/cashflow analysis, sandbox supplier instruction and same-key idempotent replay |
-| Governance and operations API smoke | PASS - 18/18 | System overview, DPDP and audit reads, signed disclosure, stress test, Hinglish bill parse, safe WhatsApp payload preview, signed webhook roundtrip, leader cron demo, race drill, N+1 benchmark, circuit/DLQ drill, saga compensation and SSE stream, plus core reads |
-| WhatsApp safety | PASS | Safe preview returned `real_message_sent=false`; no Meta API request was made. Live send remains protected by service authentication and partner-attested opt-in |
-| Compose/Kubernetes/CI YAML syntax | PASS - 7 files | Parsed with PyYAML |
-| Secret scan | PASS | No private-key block or obvious live API token pattern found in source files |
-| Frontend TS/TSX syntax transpilation | PASS - 11 files | All source files passed the globally installed TypeScript transpilation parser |
-| Auxiliary frontend type check | PASS with local React declarations | Strict null checking and module/JSX resolution; this is not a substitute for the real `@types/react` production check |
-| Frontend production build | NOT RUN | npm registry DNS resolution failed (`EAI_AGAIN`); dependencies were not available in this environment. Run `npm install` then `npm run build` in a networked development environment |
-| Docker image build / Compose runtime | NOT RUN | Docker CLI/daemon unavailable in this environment |
-| Kubernetes deployment | NOT RUN | `kubectl` unavailable; manifests were syntax-checked only |
+| Metric | Verified Value | Split / Guardrail |
+| :--- | :--- | :--- |
+| 14-Day Temporal Conformal Coverage | `80.35%` (vs `77.89%` raw) | `15,000` chronological out-of-time synthetic rows (`80.0%` target) |
+| Cash-Flow Underwriting ROC-AUC | `0.8794` (`35%` GBDT / `65%` Linear) | Calibration-fold selected weights (`0.8243` GBDT / `0.8913` Linear on 450 synthetic stores) |
+| KS-Statistic / Brier / ECE | `0.5921` / `0.1104` / `0.0449` | `150`-store synthetic out-of-sample test split |
+| Baseline Portfolio Expected Loss | `2.04%` (down from `12.38%` unfiltered) | Strictly `< 5.0%` synthetic loss guardrail |
 
-## Important interpretation
+## Automated Checks & Build Status
 
-Passing unit tests and API smoke checks do not prove production readiness. The test data is synthetic. No Paytm production API, Soundbox telemetry, Split Settlements rail, RBIH ULI endpoint, regulated lender, bank transfer, Meta live-send account or QStash account was connected during verification. The WhatsApp payload preview is deliberately non-delivering; the live send route requires configured service authentication, a recorded partner-attested opt-in receipt and Meta credentials.
+| Check | Status | Scope |
+| :--- | :--- | :--- |
+| Python AST Syntax Verification | PASS (`30/30`) | All `.py` modules under `backend/app/`, `backend/scripts/`, `backend/tests/` |
+| Pure-Python Automated Tests (Build Sandbox) | PASS (`120/120`) | `test_paytm_galla_v3.py` (54/58), `test_cashflow_v8.py` (9/11), `test_v7_apex_guards.py` (10/10), `test_v8_pipeline_and_fixes.py` (14/14), `test_v9_hackathon_final.py` (16/16), `test_v9_ground_truth.py` (17/17) |
+| Full Local `pytest` Suite (SQLAlchemy / FastAPI / Fixtures) | RUN LOCALLY (`126` total) | Execute `.\verify_local.ps1` or `pytest -v` in `backend/` to verify the remaining 6 SQLAlchemy/pytest-fixture tests |
+| Frontend Relative TS/TSX Imports & Hygiene | PASS (`0` issues) | Zero broken imports, zero unused imports, zero `console.log`, zero em dashes, zero purple gradients, zero auto-TTS |
+| Frontend Production Build (`tsc && vite build`) | RUN LOCALLY | Execute `.\verify_local.ps1` or `npm run build` in `frontend/` (sandbox has no npm registry access) |
+| FastAPI Route Surface | FROZEN (`69` routes) | REST + SSE + WebSocket + Prometheus `/metrics` + Kubernetes `/api/v1/ready` |
 
-The Docker Compose topology and Kubernetes manifests are included as implementation scaffolds and configuration references. The local Compose definition includes a frontend, Nginx gateway, two API nodes, a worker, PostgreSQL primary/physical standby and Redis, but it was not container-built or exercised here. A real deployment still requires container build/run verification, secret provisioning, production PostgreSQL/Redis operations, shared durable storage for remaining local demo stores, observability, load testing, penetration testing, disaster recovery and partner certification.
+## Explicit Prototype Boundary
 
-The browser code was syntax-checked and type-checked against temporary React declarations. All three sector merchant profiles (pharmacy, electronics and kirana) were also exercised through their distinct cadence and three-case autopilot flows. The safe WhatsApp template preview was verified to return `real_message_sent=false`. The actual Vite production bundle was not built. This release should be treated as a judge-ready local prototype source package, not a production-approved Paytm integration.
+Passing automated tests does not certify production readiness. All merchant histories, GST invoice fixtures, tax/lien previews, and KFS PDF previews operate in `SYNTHETIC_SANDBOX_SIMULATION` mode (`real_funds_moved: false`, `real_message_sent: false`). Production rollout requires partner RE onboarding, Paytm-authorized settlement feeds, security/penetration testing, and legal review ahead of the May 13, 2027 DPDP substantive commencement date.

@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: paytm-galla-autopilot
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: APP_ENV
+        value: development
+      - key: GALLA_NODE_ID
+        value: galla-render-primary
+      - key: META_GRAPH_API_VERSION
+        value: v27.0
+      - key: META_VERIFY_TOKEN
+        value: paytm_galla_verify_2026

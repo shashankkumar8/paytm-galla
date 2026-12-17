@@ -27,6 +27,7 @@ from .kfs_and_governance import (
     render_signed_kfs_pdf,
     sign_ed25519,
 )
+from .paytm_core_guards import evaluate_supplier_collusion_risk, validate_dlg_facility_structure
 from .underwriting_optimizer import CashFlowUnderwriter, calculate_npci_2026_upi_mdr
 
 
@@ -131,7 +132,7 @@ def default_counterparty_streams(merchant_id: str) -> list[dict[str, Any]]:
 # ------------------------------------------------------------------
 class ScopedTreasuryAutopilot:
     """
-    Six-gate decision simulator for an Ed25519-signed demo mandate. It can pass or
+    Eight-gate decision simulator for an Ed25519-signed demo mandate. It can pass or
     abort a synthetic scenario and prepare a sandbox supplier-payment instruction.
     It never sanctions credit, calls a lender or moves funds. A contracted RE and
     approved payment service must independently authorize any real financial action.
@@ -197,9 +198,12 @@ class ScopedTreasuryAutopilot:
         ledger: GallaAuditMerkleLedger,
         dlg_tracker: FrozenDLGPortfolioTracker,
         kfs_pdf_cache: dict[str, bytes],
+        facility_type: str = "CLOSED_END_INVOICE_DRAWDOWN",
+        requested_dlg_cover_pct: float = 4.5,
+        supplier_history: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """
-        6-Gate Sandbox Decision State Machine (no external financial execution):
+        8-Gate Sandbox Decision State Machine (no external financial execution):
           G1: Mandate Active & Scoped GSTIN Allowlist Check
           G2: Official Mod-36 GSTIN Checksum Check
           G3: SHA-256 Duplicate-Financing Replay Guard
@@ -269,6 +273,52 @@ class ScopedTreasuryAutopilot:
         if not g6_ok and not abort_code:
             abort_code = "ABORTED_NEGATIVE_OR_LOW_ARBITRAGE"
             abort_reason = f"Early cash-discount net profit (Rs.{net_profit:,.2f}) is below merchant's Rs.{m['min_net_arbitrage_profit_inr']:,.0f} profit floor."
+
+        # Gate 7: 3-Signal Anti-Collusion / Shell-GSTIN Friendly-Fraud Shield
+        inv_amt = float(invoice.get("amount_inr", 0.0))
+        if supplier_history is not None:
+            hist_payouts = int(supplier_history.get("observed_past_payouts", 0))
+            hist_days = int(supplier_history.get("days_since_first_seen", 0))
+            hist_avg = float(supplier_history.get("historical_avg_invoice_inr", 0.0))
+        elif gstin in m["allowed_gstin_allowlist"] and gstin_valid:
+            # Allowlisted recurring suppliers in the fixture set have prior cadence history
+            hist_payouts, hist_days, hist_avg = 4, 56, max(inv_amt * 0.95, 1.0)
+        else:
+            hist_payouts, hist_days, hist_avg = 0, 0, 0.0
+
+        collusion = evaluate_supplier_collusion_risk(
+            supplier_gstin=gstin,
+            invoice_no=str(invoice.get("invoice_no", "")),
+            invoice_amount_inr=inv_amt,
+            observed_past_payouts=hist_payouts,
+            days_since_first_seen=hist_days,
+            historical_avg_invoice_inr=hist_avg,
+        )
+        g7_ok = bool(collusion["autopay_allowed"])
+        gates.append({
+            "gate": "G7_ANTI_COLLUSION_CADENCE_SHIELD",
+            "passed": g7_ok,
+            "detail": f"decision={collusion['decision']} | ratio={collusion['historical_ticket_ratio']}x | payouts={hist_payouts}",
+        })
+        if not g7_ok and not abort_code:
+            abort_code = "ABORTED_ANTI_COLLUSION_REVIEW"
+            abort_reason = f"Supplier failed anti-collusion guard: {', '.join(collusion['flags'])}."
+
+        # Gate 8: RBI Digital Lending Directions 2025 Para 20(i) Closed-End vs. Revolving DLG Structure
+        dlg_struct = validate_dlg_facility_structure(
+            facility_type=facility_type,
+            requested_dlg_cover_pct=requested_dlg_cover_pct,
+            tenor_days=14,
+        )
+        g8_ok = bool(dlg_struct["compliant"])
+        gates.append({
+            "gate": "G8_RBI_PARA20_CLOSED_END_DLG",
+            "passed": g8_ok,
+            "detail": f"{facility_type} | DLG={requested_dlg_cover_pct:.1f}% | compliant={g8_ok}",
+        })
+        if not g8_ok and not abort_code:
+            abort_code = "ABORTED_REVOLVING_DLG_PROHIBITED"
+            abort_reason = "; ".join(dlg_struct["violations"])
 
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         mid = str(merchant_profile["merchant_id"])

@@ -1,76 +1,36 @@
-# Judge demo runbook (5-7 minutes)
+# Paytm Galla Autopilot v9.0.0 - 3-Minute Live Pitch Runbook
 
-## One-line explanation
+## Opening Positioning Line
+**"Galla is a recovery-first merchant treasury engine whose first instinct is not to lend to you."**
 
-**Galla is an evidence-first merchant treasury decision layer. It helps a merchant recover cash already owed, see an upcoming supplier cash cliff, compare the economics of early payment, and prepare a bounded next action before borrowing is considered.**
+## Pre-Flight Check (5 Minutes Before Pitch)
+1. Run `.\verify_local.ps1` once before heading to the venue to confirm **126/126** pytest tests and `npm run build` pass.
+2. Start backend (`.\start_backend.ps1` -> `http://127.0.0.1:8000`) and frontend (`.\start_frontend.ps1` -> `http://localhost:5173`), or single-origin `.\run_production.ps1` (`http://127.0.0.1:8000`).
+3. Confirm top bar displays **API CONNECTED** and merchant `M0000` (*Sharma Medicos*) is selected.
 
-## Before the demo
+## Core 3-Minute Two-Screen Walkthrough (Zero Tab-Hopping)
 
-### Local startup (Windows PowerShell)
+### Screen 1: `Overview` (0:00 - 2:00)
+1. **0:00 - 0:25 | The Hook & 3 Merchant KPIs:** Point to **Safe-to-Spend Today**, **Overdue Buyer Cash (0% First)**, and **Net Supplier Discount vs. Credit Cost**. Tie directly to Paytm Q2 FY27 (**Rs.912 Cr** Financial Services +49% YoY, **1.64 Cr** Soundboxes, and rising Q3 FY27 DLG costs).
+2. **0:25 - 1:05 | 6-Preset Live Stress Simulator (`ScenarioSimulatorBar`):**
+   - Click **Monsoon / Bandh -35%** -> show Slow-Day Shield engaging (`Rs.0` sweep, `Rs.0` bounce penalty).
+   - Click **Fake Cousin GSTIN** -> show `G7` Anti-Collusion Shield blocking a brand-new shell supplier with 0 payout history (`ABORTED_ANTI_COLLUSION_REVIEW`) and minting a **Zero-Debt Win** receipt.
+   - Click **Revolving DLG** -> show `G8` hard-blocking 5% DLG on a revolving credit line under RBI Digital Lending Directions 2025 (`ABORTED_REVOLVING_DLG_PROHIBITED`).
+   - Return to **Normal Cycle**.
+3. **1:05 - 1:35 | Dual-Display AI Soundbox Munim & Relationship-Safe Reminder:** Toggle **Hinglish / English** in the topbar, point to the **Cash-Balance Illusion Bar**, the `2/day` low-priority nudge cap, the **3-Truth Separation Strip** (Payment Truth, Soundbox Alert Truth, Bank UTR vs. Pending Batch), and the cadence-respecting buyer reminder draft (`requires_merchant_approval: true`, `real_message_sent: false`).
+4. **1:35 - 2:00 | Judge / Risk Inspector (`Ctrl+Shift+J`):** Slide open the drawer to show verified calibration (`80.35%` TCP, `0.8794` AUC, `2.04%` EL, cal-selected `35%` GBDT / `65%` Linear blend), all **8 policy gates (`G1-G8`)**, click **Verify Merkle Offline** (browser Web Crypto), and point to **Download .md / .json** and **Partner Brief PDF**.
 
-1. In terminal 1, run `Set-ExecutionPolicy -Scope Process Bypass` and then `.\start_backend.ps1` from the repository root.
-2. In terminal 2, run `Set-ExecutionPolicy -Scope Process Bypass` and then `.\start_frontend.ps1` from the repository root.
-3. Open `http://localhost:5173`. The Vite dev server proxies `/api` and `/ws` to `http://127.0.0.1:8000`.
-4. Confirm the top bar shows **API CONNECTED** and `GET /api/v1/health` returns `status: OK` with `execution_environment: SANDBOX_ONLY`.
+### Screen 2: `Supplier bills` (2:00 - 2:45)
+1. Click **Load demo pharmacy invoice** (`01_metro_pharma_gst_invoice.pdf`, Rs.1,69,176, 2% discount = Rs.3,383.52, Mod-36 GSTIN OK, SHA-256 unique).
+2. Walk the exact rupee math: on the full Rs.66,811.77 gap (14d @ 15.64% + 0.35% fee), cost is **Rs.634.64** (`24.77%` APR) -> **+Rs.2,748.88** net benefit; after Rs.38,000 buyer recovery, residual principal drops to **Rs.28,811.77** -> cost falls to **Rs.273.68** -> **+Rs.3,109.84** net benefit.
+3. Click **Create sandbox supplier instruction** -> click **Download KFS Preview PDF** to open the live Ed25519-signed PDF.
 
-Alternatively, use `docker compose up --build` and open `http://localhost:8080`. This path is included for environments with Docker; container image build and compose runtime still need to be verified on the target machine.
+### Closing Pilot Gate (2:45 - 3:00)
+- **Days 1-14:** Read-only Shadow Mode on consented NCR/Jaipur Soundbox storefronts.
+- **Day-45 Pilot Gate (Observable):** `>= 18%` recovery/discount conversion AND **`7+ DPD Early Payment Default (EPD) < 2.0%`** (rollback `> 2.5%`).
+- **Day-120 Vintage Scale Gate:** **`90+ DPD Expected Loss < 3.5%`** (rollback `> 4.2%`, 80 bps buffer under RBI's 5% closed-end DLG cap).
 
-Use the preloaded merchant `M0000` and the bundled fixture `backend/fixtures/01_metro_pharma_gst_invoice.pdf`. All fixture data is synthetic. Do not upload real merchant, bank, GST or customer information during a public demo.
-
-## The 6-minute walkthrough
-
-### 1. Start with the merchant problem (45 seconds)
-
-On **Overview**, show the overdue buyer receivable and the next supplier obligation. Say: "A merchant can be profitable on paper and still run out of cash on the day a wholesaler's invoice is due. Galla starts by finding cash already owed to the merchant, not by selling a loan."
-
-Call out the API status and explain that this sample is synthetic. P10/P50/P90 represent forecast uncertainty, not guaranteed bank balances.
-
-### 2. Recover before borrowing (45 seconds)
-
-Open **Collections**. Show the overdue recurring buyer signal and the modeled cash-gap reduction if the buyer pays. Click **Prepare buyer reminder**, review and copy the draft.
-
-Say: "This is a draft only. The demo has not verified the recipient's VPA, sent WhatsApp, received a payment or confirmed collection. A real pilot would use an approved Paytm payment-link contract, consented communication and verified callbacks."
-
-### 3. Turn invoice evidence into a cash decision (75 seconds)
-
-Open **Supplier bills** and click **Load sample invoice** or upload `01_metro_pharma_gst_invoice.pdf`. Show the extracted supplier, GSTIN validation, invoice number, due date, duplicate fingerprint and early-payment discount. Then show the 14-day cashflow trajectory and the illustrative lender cost comparison.
-
-Explain: "The invoice is evidence. It changes the forecast and lets us compare the supplier discount against modeled financing cost. The lender scenarios are synthetic; they are not real lender offers or credit approval."
-
-### 4. Run the three-case decision cycle (60 seconds)
-
-Return to **Overview** and click **Run Galla decision cycle**. Walk through the live API response:
-
-1. A policy-passing evidence case creates a sandbox supplier-instruction preview.
-2. A duplicate invoice replay is blocked.
-3. An invalid or unallowlisted supplier case is blocked.
-
-Point out `financial_execution_performed=false` and `real_funds_moved=false`. This is a successful decision simulation, not a payment or lender sanction.
-
-### 5. Show risk controls and operational engineering (90 seconds)
-
-Open **Autopilot & mandate** to show merchant-scoped limits, minimum-benefit floor and the backend event stream. Open **Engineering** and choose a few reproducible demonstrations: idempotency and race handling, retry/circuit-breaker/DLQ behaviour, saga compensation, query optimization and signed webhook verification.
-
-Open **Risk & governance** to show CSV intake, Hinglish bill parsing, purpose-specific consent controls, a model stress test and offline Merkle proof verification. These are prototype demonstrations, not legal certification or production audit assurance.
-
-### 6. Explain the Paytm fit (45 seconds)
-
-Open **Settlement guard**. Explain that its reserve/sweep control is a separate hypothetical simulation. Public Paytm Split Settlement documentation describes eligible order-level payment allocation to onboarded linked accounts/vendors and reconciliation; do not describe it as a generic loan-repayment sweep API.
-
-Close with: "We are not asking Paytm to replace its payment acceptance, settlement or risk systems. We propose a merchant-authorized, read-only shadow pilot first, followed by an assisted workflow through approved Paytm contracts and a contracted regulated entity. Automation comes only after reconciliation, compliance, security and risk gates are proven."
-
-## Judge questions to prepare for
-
-**Does the demo move money?** No. It creates a sandbox supplier-instruction preview only.
-
-**Is the KFS legally issued?** No. The disclosure is a prototype preview. The relevant regulated entity must issue the statutory KFS with its actual terms and authorized process.
-
-**Is ULI integrated?** No. Galla creates a consent-scoped document package contract; no live RBIH ULI connection is configured.
-
-**Is WhatsApp really sent?** No. The default demo is dry-run. Live sending requires service authentication, recorded opt-in and valid Meta configuration.
-
-**What happens when a bank or partner times out?** The prototype exposes retry, idempotency, DLQ and saga-compensation demonstrations. A real integration must query partner transaction status before any retry that could duplicate a transfer.
-
-**How does it integrate with Paytm?** Through approved merchant-authorized data and partner contracts. The repository contains prototype adapters and integration boundaries, not Paytm credentials or private API assumptions.
-
-**Is this a guaranteed win?** No competition outcome can be guaranteed. The strongest presentation is a reproducible merchant problem, a live backend decision cycle, visible safety controls and a credible low-risk pilot proposal.
+## Q&A Knockout Screens (Open ONLY When Asked)
+- **"Why won't small shops revert to cash over GST/MDR or freezes?"** -> `Risk & governance` -> **Stage 0 Pre-Underwriting Hygiene** (Commingled UPI Cleaner stripping Rs.12.50L noise, IT Act 2025 Section 58 slider at 5% cash cliff, and Hold/Cyber Lien + 72h Release Pack + counterfeit speaker spoof toggle).
+- **"How do you separate buyer receivables from bank cash?"** -> `Cashflow plan` -> upload `sample_buyer_receivables.csv` (`OPEN`/`PART_PAID`/`DISPUTED`/`PAID`), run non-mutating Day 1-14 recovery what-if, create optimistic-versioned follow-up action.
+- **"How do you prevent double-spend, timeouts, or N+1 latency at Paytm scale?"** -> `Engineering` -> trigger **Step-3 Bank Timeout** (Saga `C2 -> C1` rollback), **16-Thread Race Drill** (1 winner / 15 `409` conflicts), **N+1 Benchmark** (`51 -> 1` indexed SQL join), Meta `v27.0` HMAC & QStash HS256 JWT.

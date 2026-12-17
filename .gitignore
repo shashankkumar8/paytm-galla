@@ -29,3 +29,4 @@ dist/
 coverage/
 htmlcov/
 *.mp4
+.kilo/

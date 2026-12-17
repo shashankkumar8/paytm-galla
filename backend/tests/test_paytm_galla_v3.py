@@ -37,7 +37,22 @@ from app.underwriting_optimizer import (
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "fixtures"
-BUNDLE = joblib.load(ROOT / "models" / "galla_v3_bundle.joblib")
+def _load_bundle_version_safe():
+    import sklearn
+    bpath = ROOT / "models" / "galla_v3_bundle.joblib"
+    if bpath.exists():
+        try:
+            b = joblib.load(bpath)
+            if b.get("bundle_schema_version") == 2 and b.get("runtime_versions", {}).get("scikit_learn") == sklearn.__version__:
+                return b
+        except Exception:
+            pass
+    from scripts.train_galla_models import train_and_save
+    train_and_save()
+    return joblib.load(bpath)
+
+
+BUNDLE = _load_bundle_version_safe()
 FORECASTER = BUNDLE["forecaster"]
 UNDERWRITER = BUNDLE["underwriter"]
 F_METRICS = BUNDLE["forecaster_metrics"]
